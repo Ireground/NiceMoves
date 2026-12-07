@@ -83,9 +83,9 @@ function setDirty(d = true) {
 }
 
 // ---------------------------------------------------------------- undo
-function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active }; }
+function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active, inOut: { ...S.inOut } }; }
 function pushUndo() { S.undo.push(snapshot()); if (S.undo.length > 80) S.undo.shift(); S.redo = []; }
-function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); refreshTakes(); setDirty(); }
+function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); if (snap.inOut) { S.inOut = { ...snap.inOut }; refreshInOut(); } refreshTakes(); setDirty(); syncJogToCurve(); }
 function undo() { if (!S.undo.length) return toast('Nothing to undo'); S.redo.push(snapshot()); restore(S.undo.pop()); }
 function redo() { if (!S.redo.length) return toast('Nothing to redo'); S.undo.push(snapshot()); restore(S.redo.pop()); }
 
@@ -716,6 +716,18 @@ function drawTimeline(t) {
   const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height }; };
   const tAt = x => S.view.t0 + x / S.view.pps;
   const snapBeat = t => { const beat = 60 / S.bpm; return S.beatOffset + Math.round((t - S.beatOffset) / beat) * beat; };
+  const vRaw = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return clamp(yr.a + (cTop + cH - 6 - y) / (cH - 12) * (yr.b - yr.a), 0, S.clip.dur); };
+  const yOf = (v, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return cTop + cH - 6 - (v - yr.a) / (yr.b - yr.a) * (cH - 12); };
+  // which In/Out line (if any) is under the mouse in the curve lane
+  const markAt = (y, h) => {
+    if (!S.clip || y < RULER + WAVE) return null;
+    let best = null, bd = 6;
+    for (const which of ['in', 'out']) {
+      const v = S.inOut[which]; if (v == null) continue;
+      const dd = Math.abs(yOf(v, h) - y); if (dd < bd) { bd = dd; best = which; }
+    }
+    return best;
+  };
   const vAt = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return lim(clamp(yr.a + (cTop + cH - 6 - y) / (cH - 12) * (yr.b - yr.a), 0, S.clip.dur)); };
 
   cv.addEventListener('pointerdown', e => {
@@ -724,6 +736,14 @@ function drawTimeline(t) {
     if (e.button === 1) { drag = { mode: 'pan', x: p.x, t0: S.view.t0 }; return; }
     if (p.y < RULER) { drag = { mode: 'ruler', x: p.x, t, alt: e.altKey }; return; }
     if (p.y < RULER + WAVE || !S.clip) { drag = { mode: 'scrub' }; seek(t); return; }
+    // dragging an In/Out line: moves the mark and stretches the moves with it
+    const mk = !S.playing && markAt(p.y, p.h);
+    if (mk) {
+      pushUndo();
+      const L = S.loop.on && S.loop.b > S.loop.a ? { a: S.loop.a, b: S.loop.b } : null;
+      drag = { mode: 'mark', which: mk, other: mk === 'in' ? 'out' : 'in', start: S.inOut[mk], keys0: activeTake().keys, span: L };
+      return;
+    }
     // curve lane: draw / erase
     if (S.playing) { drag = { mode: 'scrub' }; seek(t); return; }
     pushUndo();
@@ -735,12 +755,31 @@ function drawTimeline(t) {
   cv.addEventListener('pointermove', e => {
     const p = pos(e);
     if (!drag) {
+      if (markAt(p.y, p.h)) { cv.style.cursor = 'ns-resize'; return; }
       cv.style.cursor = p.y < RULER ? 'col-resize' : p.y < RULER + WAVE ? 'text' : (settings.tool === 'draw' ? 'crosshair' : 'cell');
       return;
     }
     const t = clamp(tAt(p.x), 0, songDur());
     if (drag.mode === 'pan') { S.view.t0 = Math.max(0, drag.t0 - (p.x - drag.x) / S.view.pps); return; }
     if (drag.mode === 'scrub') { if (!S.playing) seek(t); return; }
+    if (drag.mode === 'mark') {
+      const nv = snapFrame(vRaw(p.y, p.h));
+      S.inOut[drag.which] = nv;
+      const o = S.inOut[drag.other];
+      if (bounceOpen()) {
+        // the bounce panel is open: just move its A/B and rebuild the bounce
+        $(drag.which === 'in' ? 'bnA' : 'bnB').value = nv.toFixed(3);
+        applyBouncePreview();
+      } else if (o != null && Math.abs(drag.start - o) > 1e-6) {
+        // stretch: the other line stays put, everything scales around it
+        const f = (nv - o) / (drag.start - o);
+        const sp = drag.span;
+        setKeys(drag.keys0.map(k => (sp && (k[0] < sp.a || k[0] > sp.b)) ? k : [k[0], clamp(o + (k[1] - o) * f, 0, S.clip.dur)]));
+      }
+      S.jogTarget = S.liveVal = nv;
+      refreshInOut(); setDirty();
+      return;
+    }
     if (drag.mode === 'ruler') {
       if (Math.abs(p.x - drag.x) > 4) {
         let a = Math.min(drag.t, t), b = Math.max(drag.t, t);
@@ -764,6 +803,7 @@ function drawTimeline(t) {
     if (drag.mode === 'draw') S.jogTarget = S.liveVal = v; else syncJogToCurve();
   });
   const up = e => {
+    if (drag && drag.mode === 'mark') syncJogToCurve();
     if (drag && drag.mode === 'ruler' && !drag.moved) seek(clamp(tAt(pos(e).x), 0, songDur()));
     drag = null;
   };

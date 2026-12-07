@@ -14,6 +14,7 @@ Windows may say "Windows protected your PC" because the app isn't signed: click 
 5. Fix a part by recording over it (put the playhead there, or use a loop). Only the part you touch is replaced. **Latch** keeps writing until you stop; **Touch** writes only while you hold the slider.
 6. **In / Out** (I and O keys) mark two frames on the clip. **⇄ Auto-bounce** opens as a side panel and generates the classic forward/back dance on the beat between In and Out. Changes show up live; press Space (or ▶ Preview) to watch it, then **Keep it** or **Cancel**.
    **🔒 Keep within In/Out** (K) stops every move from going before In or after Out: while recording, in playback, in Auto-bounce and in the export.
+   In the curve editor, **drag the dashed In or Out line** up or down to stretch or squeeze your moves (the other line stays put). When a loop is on, only the moves inside the loop change. With the Auto-bounce panel open, dragging a line just moves the bounce's A or B.
 7. **⤢ Big editor** (F) makes the curve lane take most of the window. **Height: Slider range** zooms it to the part of the clip you're using; Shift + wheel zooms up/down freely. Frame lines appear when zoomed in far enough.
 8. **Export video…** renders from the original file (not a screen recording):
    - **Sharp**: nearest real frame. **Blend**: mixes neighbouring frames on slow moves.
