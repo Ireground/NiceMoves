@@ -10,7 +10,7 @@ const C = window.Curve;
 const SETTINGS_KEY = 'nm.settings';
 const settings = Object.assign({
   smoothingMs: 60, writeMode: 'latch', stopReturn: true, blendPrev: true, click: false,
-  speed: 1, lastDir: '', tool: 'draw',
+  speed: 1, lastDir: '', tool: 'draw', yFit: 'clip',
   export: { range: 'song', frames: 'blend', fit: 'fit', fmt: 'mp4', audio: false },
   bounce: { every: 1, shape: 'smooth', start: 'A', where: 'loop' },
   midi: { jog: null, play: null, rec: null, jogMode: 'abs', sens: 1 }
@@ -31,6 +31,8 @@ const S = {
   bpm: 128, beatOffset: 0, beatsPerBar: 4,
   loop: { on: false, a: 0, b: 0 },
   mirror: false,
+  inOut: { in: null, out: null }, // marks on the clip, seconds
+  yView: null,    // custom up/down zoom of the curve lane {a, b}
   playhead: 0,
   playing: false,
   armed: false,
@@ -67,7 +69,7 @@ function segInit(id, value, onChange) {
 function segValue(id) { const b = $(id).querySelector('button.on'); return b ? b.dataset.v : null; }
 function show(id) { $(id).classList.remove('hidden'); }
 function hide(id) { $(id).classList.add('hidden'); }
-const anyDialogOpen = () => [...document.querySelectorAll('.overlay')].some(o => !o.classList.contains('hidden'));
+const anyDialogOpen = () => [...document.querySelectorAll('.overlay')].some(o => !o.classList.contains('hidden') && !o.classList.contains('panelMode'));
 function dirOf(p) { return p ? p.replace(/[\\/][^\\/]*$/, '') : ''; }
 function baseName(p) { return p ? p.replace(/^.*[\\/]/, '') : ''; }
 function stem(p) { return baseName(p).replace(/\.[^.]*$/, ''); }
@@ -98,6 +100,13 @@ function getCurve() {
   if (curveCache.keys === keys && curveCache.ms === S.smoothingMs && curveCache.dur === dur) return curveCache.arr;
   curveCache = { keys, ms: S.smoothingMs, dur, arr: keys.length ? C.smooth(keys, dur, S.smoothingMs) : null };
   return curveCache.arr;
+}
+// what the height of the curve lane shows (clip seconds)
+function yRange() {
+  if (!S.clip) return { a: 0, b: 1 };
+  if (S.yView) return S.yView;
+  if (settings.yFit === 'range') return S.range;
+  return { a: 0, b: S.clip.dur };
 }
 function setKeys(keys) {
   const wasEmpty = !activeTake().keys.length;
@@ -301,11 +310,12 @@ async function loadClip(p) {
     const fps = r.info.fpsRational.num / r.info.fpsRational.den;
     S.clip = { path: p, info: r.info, frames: r.frames, fps, dur: Math.max(1 / fps, (r.frames - 1) / fps), bitmaps, aspect: bitmaps[0].width / bitmaps[0].height };
     const keepRange = S.range.b > S.range.a && S.range.b <= S.clip.dur + 1e-6 && S._keepRange;
-    if (!keepRange) S.range = { a: 0, b: S.clip.dur };
+    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; }
+    S.yView = null;
     S._keepRange = false;
     S.jogTarget = S.liveVal = clamp(S.jogTarget, 0, S.clip.dur);
     settings.lastDir = dirOf(p); saveSettings();
-    updateInfo();
+    updateInfo(); refreshInOut();
     $('dropHint').classList.add('hidden');
     setDirty(S.dirty);
     hideBusy();
@@ -489,6 +499,13 @@ function drawClipBar() {
   g.fillStyle = 'rgba(5,9,13,.68)'; g.fillRect(0, 0, xa, h); g.fillRect(xb, 0, w - xb, h);
   g.strokeStyle = COL.gold; g.lineWidth = 2 * d; g.strokeRect(xa + d, d, Math.max(2 * d, xb - xa - 2 * d), h - 2 * d);
   g.fillStyle = COL.gold; g.fillRect(xa, 0, 4 * d, h); g.fillRect(xb - 4 * d, 0, 4 * d, h);
+  const mark = (v, col, left) => {
+    if (v == null) return; const mx = xOf(v);
+    g.fillStyle = col; g.fillRect(mx - d, 0, 2 * d, h);
+    g.beginPath(); g.moveTo(mx, 0); g.lineTo(mx + (left ? 9 : -9) * d, 0); g.lineTo(mx, 9 * d); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(mx, h); g.lineTo(mx + (left ? 9 : -9) * d, h); g.lineTo(mx, h - 9 * d); g.closePath(); g.fill();
+  };
+  mark(S.inOut.in, '#7ddc8a', true); mark(S.inOut.out, COL.rec, false);
   const x = xOf(S.display);
   g.fillStyle = COL.blue; g.fillRect(x - d, 0, 2 * d, h);
   const fr = Math.round((S.range.b - S.range.a) * c.fps);
@@ -604,9 +621,20 @@ function drawTimeline(t) {
   // curve lane
   if (S.clip) {
     const cd = S.clip.dur;
-    const Y = v => cTop + cH - 6 * d - (v / cd) * (cH - 12 * d);
+    const yr = yRange();
+    const Y = v => cTop + cH - 6 * d - ((v - yr.a) / (yr.b - yr.a)) * (cH - 12 * d);
+    g.save(); g.beginPath(); g.rect(0, cTop + d, w, cH - d); g.clip();
     g.fillStyle = 'rgba(90,180,232,.07)';
     g.fillRect(0, Y(S.range.b), w, Y(S.range.a) - Y(S.range.b));
+    // frame lines when zoomed in far enough to see them
+    const frPx = (cH - 12 * d) / ((yr.b - yr.a) * S.clip.fps);
+    if (frPx > 5 * d) {
+      g.fillStyle = 'rgba(131,148,166,.10)';
+      for (let f = Math.ceil(yr.a * S.clip.fps); f <= yr.b * S.clip.fps; f++) g.fillRect(0, Math.round(Y(f / S.clip.fps)), w, d);
+    }
+    // In / Out marks
+    const markLine = (v, col) => { if (v == null) return; g.fillStyle = col; for (let x = 0; x < w; x += 10 * d) g.fillRect(x, Math.round(Y(v)), 5 * d, d); };
+    markLine(S.inOut.in, '#7ddc8a'); markLine(S.inOut.out, COL.rec);
     const curve = getCurve();
     if (curve) {
       g.strokeStyle = COL.blue; g.lineWidth = 1.6 * d; g.beginPath();
@@ -638,9 +666,10 @@ function drawTimeline(t) {
       g.lineTo(X(end), Y(s.keys[s.keys.length - 1][1]));
       g.stroke();
     }
-    g.fillStyle = COL.faint; g.textAlign = 'left'; g.textBaseline = 'top';
-    g.fillText('clip ' + cd.toFixed(2) + ' s', 5 * d, cTop + 4 * d);
-    g.textBaseline = 'bottom'; g.fillText('0 s', 5 * d, h - 3 * d);
+    g.restore();
+    g.fillStyle = COL.dim; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText(yr.b.toFixed(3) + ' s', 5 * d, cTop + 4 * d);
+    g.textBaseline = 'bottom'; g.fillText(yr.a.toFixed(3) + ' s', 5 * d, h - 3 * d);
   }
 
   // playhead
@@ -655,7 +684,7 @@ function drawTimeline(t) {
   const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height }; };
   const tAt = x => S.view.t0 + x / S.view.pps;
   const snapBeat = t => { const beat = 60 / S.bpm; return S.beatOffset + Math.round((t - S.beatOffset) / beat) * beat; };
-  const vAt = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop; return clamp((cTop + cH - 6 - y) / (cH - 12), 0, 1) * S.clip.dur; };
+  const vAt = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return clamp(yr.a + (cTop + cH - 6 - y) / (cH - 12) * (yr.b - yr.a), 0, S.clip.dur); };
 
   cv.addEventListener('pointerdown', e => {
     const p = pos(e); cv.setPointerCapture(e.pointerId);
@@ -667,6 +696,8 @@ function drawTimeline(t) {
     if (S.playing) { drag = { mode: 'scrub' }; seek(t); return; }
     pushUndo();
     drag = { mode: settings.tool, lastT: t, lastV: vAt(p.y, p.h) };
+    S.playhead = t;
+    if (settings.tool === 'draw') S.jogTarget = S.liveVal = drag.lastV;
     if (settings.tool === 'draw') setKeys(C.replaceRange(activeTake().keys, t, t, [[t, drag.lastV]]));
   });
   cv.addEventListener('pointermove', e => {
@@ -697,6 +728,8 @@ function drawTimeline(t) {
       setKeys(C.eraseRange(activeTake().keys, ta, tb));
     }
     drag.lastT = t; drag.lastV = v;
+    S.playhead = t;
+    if (drag.mode === 'draw') S.jogTarget = S.liveVal = v; else syncJogToCurve();
   });
   const up = e => {
     if (drag && drag.mode === 'ruler' && !drag.moved) seek(clamp(tAt(pos(e).x), 0, songDur()));
@@ -706,6 +739,15 @@ function drawTimeline(t) {
   cv.addEventListener('wheel', e => {
     e.preventDefault();
     const p = pos(e);
+    if (e.shiftKey && S.clip && p.y > RULER + WAVE) {
+      const yr = yRange(), v = vAt(p.y, p.h);
+      const f = Math.exp(e.deltaY * 0.0015);
+      let span = clamp((yr.b - yr.a) * f, 3 / S.clip.fps, S.clip.dur);
+      let a = v - (v - yr.a) / (yr.b - yr.a) * span;
+      a = clamp(a, 0, S.clip.dur - span);
+      S.yView = { a, b: a + span };
+      return;
+    }
     if (e.ctrlKey) {
       const t = tAt(p.x);
       const f = Math.exp(-e.deltaY * 0.0015);
@@ -754,6 +796,37 @@ function tick(now) {
   $('recBadge').classList.toggle('writing', !!rec.cur);
   requestAnimationFrame(tick);
 }
+
+// ---------------------------------------------------------------- In / Out marks, big editor
+function snapFrame(v) { return S.clip ? clamp(Math.round(v * S.clip.fps) / S.clip.fps, 0, S.clip.dur) : v; }
+function refreshInOut() {
+  const f = v => v == null ? '—' : `${v.toFixed(3)} s (frame ${Math.round(v * S.clip.fps) + 1})`;
+  $('inOutInfo').textContent = S.clip && (S.inOut.in != null || S.inOut.out != null) ? `In ${f(S.inOut.in)} · Out ${f(S.inOut.out)}` : '';
+}
+function markIn() {
+  if (!S.clip) return;
+  S.inOut.in = snapFrame(S.display); setDirty(); refreshInOut();
+  if (bounceOpen()) { $('bnA').value = S.inOut.in.toFixed(3); applyBouncePreview(); }
+}
+function markOut() {
+  if (!S.clip) return;
+  S.inOut.out = snapFrame(S.display); setDirty(); refreshInOut();
+  if (bounceOpen()) { $('bnB').value = S.inOut.out.toFixed(3); applyBouncePreview(); }
+}
+$('bMarkIn').onclick = e => { e.target.blur(); markIn(); };
+$('bMarkOut').onclick = e => { e.target.blur(); markOut(); };
+$('bClearInOut').onclick = e => { e.target.blur(); S.inOut = { in: null, out: null }; setDirty(); refreshInOut(); };
+$('bInOutRange').onclick = e => {
+  e.target.blur();
+  if (S.inOut.in == null || S.inOut.out == null) return toast('Mark an In and an Out first (I and O)');
+  setRange(Math.min(S.inOut.in, S.inOut.out), Math.max(S.inOut.in, S.inOut.out));
+};
+function toggleBig() {
+  document.body.classList.toggle('big');
+  toast(document.body.classList.contains('big') ? 'Big editor: Shift + wheel zooms up/down, Ctrl + wheel zooms left/right. F to go back.' : 'Normal view', 2200);
+}
+$('bBig').onclick = e => { e.target.blur(); toggleBig(); };
+const setYFitUI = segInit('yFitSel', settings.yFit, v => { settings.yFit = v; S.yView = null; saveSettings(); });
 
 // ---------------------------------------------------------------- takes
 function refreshTakes() {
@@ -806,7 +879,7 @@ $('stopReturn').onchange = e => { settings.stopReturn = e.target.checked; saveSe
 $('click').onchange = e => { settings.click = e.target.checked; saveSettings(); e.target.blur(); };
 $('blendPrev').onchange = e => { settings.blendPrev = e.target.checked; saveSettings(); e.target.blur(); };
 $('mirror').onchange = e => { S.mirror = e.target.checked; setDirty(); e.target.blur(); };
-$('bpm').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 30 && v <= 300) { S.bpm = v; setDirty(); } else e.target.value = S.bpm; });
+$('bpm').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 30 && v <= 300) { S.bpm = v; setDirty(); applyBouncePreview(); } else e.target.value = S.bpm; });
 const taps = [];
 function tap() {
   const now = performance.now();
@@ -913,31 +986,61 @@ segInit('bnEvery', String(settings.bounce.every), v => { settings.bounce.every =
 segInit('bnShape', settings.bounce.shape, v => { settings.bounce.shape = v; saveSettings(); });
 segInit('bnStart', settings.bounce.start, v => { settings.bounce.start = v; saveSettings(); });
 const setBnWhere = segInit('bnWhere', settings.bounce.where, v => { settings.bounce.where = v; saveSettings(); });
+const bounceOpen = () => !$('dlgBounce').classList.contains('hidden');
+let bounceBase = null; // the take as it was before the bounce panel opened
+function bounceWhere() {
+  const where = settings.bounce.where;
+  if (where === 'loop') return (S.loop.b > S.loop.a) ? { t0: S.loop.a, t1: S.loop.b } : null;
+  if (where === 'fromPlayhead') return { t0: bounceBase.playhead, t1: songDur() };
+  return { t0: 0, t1: songDur() };
+}
+function applyBouncePreview() {
+  if (!bounceOpen() || !S.clip) return;
+  const Apos = clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur), Bpos = clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur);
+  const w = bounceWhere();
+  if (!w) { setKeys(bounceBase.keys); return toast('Make a loop region first (drag on the ruler), or pick another "Apply to"'); }
+  const keys = C.bounce({ t0: w.t0, t1: w.t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start });
+  setKeys(keys.length ? C.replaceRange(bounceBase.keys, w.t0, w.t1, keys) : bounceBase.keys);
+}
 function openBounce() {
   if (!S.clip) return toast('Load a video clip first');
+  if (bounceOpen()) return;
   if (S.playing) stop();
-  $('bnA').value = S.range.a.toFixed(3); $('bnB').value = S.range.b.toFixed(3);
+  const a = S.inOut.in != null ? S.inOut.in : S.range.a;
+  const b = S.inOut.out != null ? S.inOut.out : S.range.b;
+  $('bnA').value = a.toFixed(3); $('bnB').value = b.toFixed(3);
   if (settings.bounce.where === 'loop' && !(S.loop.b > S.loop.a)) { settings.bounce.where = 'fromPlayhead'; setBnWhere('fromPlayhead'); }
+  pushUndo();
+  bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead };
   show('dlgBounce');
+  applyBouncePreview();
+}
+function closeBounce(keep) {
+  if (!bounceOpen()) return;
+  if (S.playing) stop();
+  if (!keep) {
+    if (S.active === bounceBase.take) setKeys(bounceBase.keys);
+    S.undo.pop();
+  } else toast('Kept. Record over any part to change it; Ctrl+Z undoes the bounce.');
+  hide('dlgBounce');
+  bounceBase = null;
+  syncJogToCurve();
+}
+function previewBounce() {
+  if (S.playing) return stop();
+  const w = bounceWhere(); if (!w) return;
+  if (!S.loop.on || settings.bounce.where !== 'loop') S.playhead = w.t0;
+  S.armed = false; updateTransportUI();
+  play();
 }
 $('bBounce').onclick = e => { e.target.blur(); openBounce(); };
-$('bnAcur').onclick = () => { $('bnA').value = S.display.toFixed(3); };
-$('bnBcur').onclick = () => { $('bnB').value = S.display.toFixed(3); };
-$('bBnCancel').onclick = () => hide('dlgBounce');
-$('bBnGo').onclick = () => {
-  const Apos = clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur), Bpos = clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur);
-  let t0 = 0, t1 = songDur();
-  const where = settings.bounce.where;
-  if (where === 'loop') { if (!(S.loop.b > S.loop.a)) return toast('Make a loop region first (drag on the ruler)'); t0 = S.loop.a; t1 = S.loop.b; }
-  else if (where === 'fromPlayhead') t0 = S.playhead;
-  const keys = C.bounce({ t0, t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start });
-  if (!keys.length) return toast('Nothing to bounce in that part of the song');
-  pushUndo();
-  setKeys(C.replaceRange(activeTake().keys, t0, t1, keys));
-  hide('dlgBounce');
-  syncJogToCurve();
-  toast('Bounced! Press Play to watch it. Record over any part to change it.');
-};
+$('bnAcur').onclick = e => { e.target.blur(); $('bnA').value = S.display.toFixed(3); applyBouncePreview(); };
+$('bnBcur').onclick = e => { e.target.blur(); $('bnB').value = S.display.toFixed(3); applyBouncePreview(); };
+['bnA', 'bnB'].forEach(id => $(id).addEventListener('input', applyBouncePreview));
+['bnEvery', 'bnShape', 'bnStart', 'bnWhere'].forEach(id => $(id).addEventListener('click', () => setTimeout(applyBouncePreview, 0)));
+$('bBnPlay').onclick = e => { e.target.blur(); previewBounce(); };
+$('bBnCancel').onclick = () => closeBounce(false);
+$('bBnGo').onclick = () => closeBounce(true);
 
 // ---------------------------------------------------------------- export
 const setExRange = segInit('exRange', settings.export.range, v => { settings.export.range = v; saveSettings(); exportSummary(); });
@@ -1028,7 +1131,7 @@ function projectData() {
     app: 'NiceMoves', version: 1,
     clipPath: S.clip ? S.clip.path : null, songPath: S.song ? S.song.path : null,
     bpm: S.bpm, beatOffset: S.beatOffset, beatsPerBar: S.beatsPerBar,
-    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror,
+    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut,
     active: S.active,
     takes: S.takes.map(t => ({ name: t.name, keys: t.keys.map(k => [r4(k[0]), r4(k[1])]) }))
   };
@@ -1073,7 +1176,7 @@ async function openProject(p) {
   S.takes = (d.takes && d.takes.length ? d.takes : [{ name: 'Take 1', keys: [] }]).map(t => ({ name: t.name, keys: t.keys || [] }));
   S.active = clamp(d.active || 0, 0, S.takes.length - 1);
   S.bpm = d.bpm || 128; S.beatOffset = d.beatOffset || 0; S.beatsPerBar = d.beatsPerBar || 4;
-  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror;
+  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.yView = null;
   S.undo = []; S.redo = []; S.playhead = 0;
   const range = d.range;
   const clip = await locate(d.clipPath, 'video');
@@ -1082,7 +1185,7 @@ async function openProject(p) {
   if (song) await loadSong(song); else { S.song = null; updateInfo(); }
   S.projectPath = p;
   settings.lastDir = dirOf(p); saveSettings();
-  refreshTakes(); refreshControls(); updateTransportUI(); fitView(); syncJogToCurve();
+  refreshTakes(); refreshControls(); updateTransportUI(); fitView(); syncJogToCurve(); refreshInOut();
   setDirty(!!(clip !== d.clipPath || song !== d.songPath));
 }
 $('bOpen').onclick = e => { e.target.blur(); openProject(); };
@@ -1118,9 +1221,10 @@ window.addEventListener('keydown', e => {
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
   if (tag === 'select') return;
-  if (e.key === 'Escape') { document.querySelectorAll('.overlay').forEach(o => { if (o.id !== 'busy') o.classList.add('hidden'); }); midi.learning = null; return; }
+  if (e.key === 'Escape') { if (bounceOpen()) return closeBounce(false); document.querySelectorAll('.overlay').forEach(o => { if (o.id !== 'busy') o.classList.add('hidden'); }); midi.learning = null; return; }
   if (anyDialogOpen()) return;
   const k = e.key.toLowerCase();
+  if (bounceOpen() && (e.ctrlKey || k === 'r' || k === 'b')) return;
   if (e.ctrlKey) {
     if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
     else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
@@ -1129,11 +1233,14 @@ window.addEventListener('keydown', e => {
     else if (k === 'e') { e.preventDefault(); openExport(); }
     return;
   }
-  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  if (e.code === 'Space') { e.preventDefault(); bounceOpen() ? previewBounce() : togglePlay(); }
   else if (k === 'r') toggleArm();
   else if (k === 'l') toggleLoop();
   else if (k === 't') tap();
   else if (k === 'b') openBounce();
+  else if (k === 'i') markIn();
+  else if (k === 'o') markOut();
+  else if (k === 'f') toggleBig();
   else if (e.key === 'Home') { e.preventDefault(); seek(S.loop.on ? S.loop.a : 0); S.view.t0 = 0; }
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.clip) {
     e.preventDefault();

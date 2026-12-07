@@ -110,3 +110,17 @@ button.wide { width: 100%; }
 .keys td { padding: 2px 10px 2px 0; }
 .keys td:first-child { color: var(--gold); white-space: nowrap; }
 .toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: var(--badge); border: 1px solid var(--blue); padding: 8px 14px; border-radius: 8px; z-index: 20; }
+
+.markIn { color: #7ddc8a; } .markOut { color: var(--rec); }
+#inOutInfo { font-variant-numeric: tabular-nums; margin-left: 4px; }
+/* auto-bounce as a floating panel so you can watch and play while it's open */
+.overlay.panelMode { background: transparent; pointer-events: none; align-items: flex-start; justify-content: flex-end; padding: 56px 12px 0 0; }
+.overlay.panelMode .card { pointer-events: auto; min-width: 0; width: 560px; }
+.overlay.panelMode .form { grid-template-columns: 90px 1fr; }
+/* big curve editor */
+body.big .stage { flex: 0 0 230px; min-height: 0; }
+body.big .side, body.big .clipbar { display: none; }
+body.big .jog { padding-top: 4px; }
+body.big #jogCanvas { height: 46px; }
+body.big .timeline { flex: 1; height: auto; min-height: 0; }
+body.big #bBig { background: rgba(242,193,78,.18); }

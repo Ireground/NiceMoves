@@ -83,6 +83,12 @@
     <button data-r="1">1 s</button>
     <button data-r="0.5">½ s</button>
     <span id="rangeInfo" class="dim"></span>
+    <span class="grow"></span>
+    <button id="bMarkIn" class="markIn" title="Mark the current frame as In (I)">[ In</button>
+    <button id="bMarkOut" class="markOut" title="Mark the current frame as Out (O)">Out ]</button>
+    <button id="bInOutRange" title="Make the slider cover In → Out">Slider = In→Out</button>
+    <button id="bClearInOut" title="Clear In and Out">✕</button>
+    <span id="inOutInfo" class="dim"></span>
   </div>
   <canvas id="clipCanvas"></canvas>
 </section>
@@ -112,6 +118,11 @@
   <button id="bUndo" title="Undo (Ctrl+Z)">↶</button>
   <button id="bRedo" title="Redo (Ctrl+Y)">↷</button>
   <button id="bFit" title="Show the whole song">Fit</button>
+  <span class="dim tools">Height:</span>
+  <div class="seg" id="yFitSel" title="What the height of the curve lane shows. Shift + mouse wheel zooms it freely.">
+    <button data-v="clip">Whole clip</button><button data-v="range">Slider range</button>
+  </div>
+  <button id="bBig" class="accent2" title="Big curve editor (F)">⤢ Big editor</button>
 </section>
 
 <section class="timeline">
@@ -157,17 +168,17 @@
 </div>
 
 <!-- auto-bounce -->
-<div id="dlgBounce" class="overlay hidden">
+<div id="dlgBounce" class="overlay panelMode hidden">
   <div class="card">
     <h2>Auto-bounce</h2>
-    <div class="hint">Moves the clip forward and back on the beat, like your chop-and-reverse edits. Perform over any part of it afterwards.</div>
+    <div class="hint">Moves the clip forward and back on the beat, like your chop-and-reverse edits. Changes show up live: press <b>Space</b> to play it while this is open, and drag the slider or press I / O to pick positions.</div>
     <div class="form">
-      <label>Position A</label>
+      <label>In (A)</label>
       <div class="row"><input type="number" id="bnA" step="0.001"> <span class="dim">s</span> <button id="bnAcur">Use current frame</button></div>
-      <label>Position B</label>
+      <label>Out (B)</label>
       <div class="row"><input type="number" id="bnB" step="0.001"> <span class="dim">s</span> <button id="bnBcur">Use current frame</button></div>
       <label></label>
-      <div class="hint">Tip: A and B start at the two ends of the slider range.</div>
+      <div class="hint">Starts at your In and Out marks (or the ends of the slider range if none).</div>
       <label>One move every</label>
       <div class="seg" id="bnEvery"><button data-v="0.25">¼ beat</button><button data-v="0.5">½ beat</button><button data-v="1">1 beat</button><button data-v="2">2 beats</button><button data-v="4">1 bar</button></div>
       <label>Motion</label>
@@ -178,8 +189,10 @@
       <div class="seg" id="bnWhere"><button data-v="loop">Loop region</button><button data-v="fromPlayhead">Playhead → end</button><button data-v="song">Whole song</button></div>
     </div>
     <div class="row right">
+      <button id="bBnPlay" title="Play the bounced part (Space)">▶ Preview</button>
+      <span class="grow"></span>
       <button id="bBnCancel">Cancel</button>
-      <button id="bBnGo" class="accent">Bounce it</button>
+      <button id="bBnGo" class="accent">Keep it</button>
     </div>
   </div>
 </div>
@@ -239,6 +252,9 @@
           <tr><td>← / →</td><td>One frame back / forward</td></tr>
           <tr><td>T</td><td>Tap tempo</td></tr>
           <tr><td>B</td><td>Auto-bounce</td></tr>
+          <tr><td>I / O</td><td>Mark In / Out on the clip</td></tr>
+          <tr><td>F</td><td>Big curve editor on / off</td></tr>
+          <tr><td>Shift + wheel</td><td>Zoom the curve lane up/down</td></tr>
           <tr><td>1 – 5</td><td>Slider range: whole, 4 s, 2 s, 1 s, ½ s</td></tr>
           <tr><td>Ctrl+Z / Ctrl+Y</td><td>Undo / Redo</td></tr>
           <tr><td>Ctrl+S</td><td>Save project</td></tr>

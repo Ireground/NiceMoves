@@ -12,8 +12,9 @@ Windows may say "Windows protected your PC" because the app isn't signed: click 
 3. Arm **●**, press **Play** (Space) and drag the slider to the beat. The song always plays normally; only the video follows your hand. Let go and the animal freezes.
 4. **Smoothing** turns jerky jumps into glides. It's applied to the saved curve, so you can change it after recording.
 5. Fix a part by recording over it (put the playhead there, or use a loop). Only the part you touch is replaced. **Latch** keeps writing until you stop; **Touch** writes only while you hold the slider.
-6. **⇄ Auto-bounce** generates the classic forward/back dance on the beat between two positions (A and B). Record over it wherever you want something different.
-7. **Export video…** renders from the original file (not a screen recording):
+6. **In / Out** (I and O keys) mark two frames on the clip. **⇄ Auto-bounce** opens as a side panel and generates the classic forward/back dance on the beat between In and Out. Changes show up live; press Space (or ▶ Preview) to watch it, then **Keep it** or **Cancel**.
+7. **⤢ Big editor** (F) makes the curve lane take most of the window. **Height: Slider range** zooms it to the part of the clip you're using; Shift + wheel zooms up/down freely. Frame lines appear when zoomed in far enough.
+8. **Export video…** renders from the original file (not a screen recording):
    - **Sharp**: nearest real frame. **Blend**: mixes neighbouring frames on slow moves.
    - **Optical flow 2× / 3×**: makes new in-between frames from the motion (like a slow-mo clip) before picking frames. Smoothest; slower.
    - Video only by default (sync the song in Premiere). The file name says where in the song it starts if you export a loop region.
