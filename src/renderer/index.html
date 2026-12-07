@@ -16,6 +16,7 @@
   <button id="bSave" title="Save project (Ctrl+S)">Save</button>
   <button id="bSaveAs" title="Save project as… (Ctrl+Shift+S)">Save As…</button>
   <span class="sep"></span>
+  <button id="bReset" title="Clear all moves, loop, In/Out and slider range, keep the clip loaded (Ctrl+Z undoes it)">↺ Reset everything</button>
   <button id="bExport" class="accent" title="Export the dance as a 1920×1080 video (Ctrl+E)">Export video…</button>
   <span class="grow"></span>
   <span id="fileInfo" class="dim"></span>
@@ -87,6 +88,7 @@
     <button id="bMarkIn" class="markIn" title="Mark the current frame as In (I)">[ In</button>
     <button id="bMarkOut" class="markOut" title="Mark the current frame as Out (O)">Out ]</button>
     <button id="bInOutRange" title="Make the slider cover In → Out">Slider = In→Out</button>
+    <button id="bLoopFromRange" title="Make a loop on the timeline, starting at the playhead, exactly as long as the slider range">⟲ Loop = slider length</button>
     <button id="bClearInOut" title="Clear In and Out">✕</button>
     <span id="inOutInfo" class="dim"></span>
   </div>
@@ -144,7 +146,7 @@
     <h2>Export video</h2>
     <div class="form">
       <label>Part of the song</label>
-      <div class="seg" id="exRange"><button data-v="song">Whole song</button><button data-v="loop">Loop region</button></div>
+      <div><div class="seg" id="exRange"><button data-v="song">Whole song</button><button data-v="moves">Only the moves</button><button data-v="loop">Loop region</button></div><div class="hint" id="exRangeHint"></div></div>
       <label>Frames</label>
       <div>
         <div class="seg" id="exFrames">

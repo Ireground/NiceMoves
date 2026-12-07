@@ -526,7 +526,7 @@ function rangePreset(r) {
   const len = Math.min(+r, S.clip.dur), c = S.display;
   setRange(c - len / 2, c + len / 2);
 }
-document.querySelectorAll('.rangeBtns button').forEach(b => b.addEventListener('click', () => { rangePreset(b.dataset.r); b.blur(); }));
+document.querySelectorAll('.rangeBtns button[data-r]').forEach(b => b.addEventListener('click', () => { rangePreset(b.dataset.r); b.blur(); }));
 (() => {
   const cv = $('clipCanvas'); let drag = null;
   const tOf = e => { const r = cv.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width, 0, 1) * S.clip.dur; };
@@ -666,6 +666,15 @@ function drawTimeline(t) {
       g.lineTo(X(end), Y(s.keys[s.keys.length - 1][1]));
       g.stroke();
     }
+    // where the big slider is right now: a line at that frame's height, with a dot at the playhead
+    const sy = Math.round(Y(S.display)), spx = X(t);
+    g.fillStyle = 'rgba(90,180,232,.55)';
+    for (let x = 0; x < w; x += 6 * d) g.fillRect(x, sy, 3 * d, d);
+    g.fillStyle = rec.cur ? COL.rec : COL.blue;
+    g.beginPath(); g.arc(spx, sy, 5 * d, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#fff'; g.lineWidth = 1.5 * d; g.stroke();
+    g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillStyle = COL.blue;
+    g.fillText('slider · frame ' + (Math.round(S.display * S.clip.fps) + 1), w - 6 * d, sy - 3 * d);
     g.restore();
     g.fillStyle = COL.dim; g.textAlign = 'left'; g.textBaseline = 'top';
     g.fillText(yr.b.toFixed(3) + ' s', 5 * d, cTop + 4 * d);
@@ -816,6 +825,16 @@ function markOut() {
 $('bMarkIn').onclick = e => { e.target.blur(); markIn(); };
 $('bMarkOut').onclick = e => { e.target.blur(); markOut(); };
 $('bClearInOut').onclick = e => { e.target.blur(); S.inOut = { in: null, out: null }; setDirty(); refreshInOut(); };
+$('bLoopFromRange').onclick = e => {
+  e.target.blur();
+  if (!S.clip) return;
+  const len = S.range.b - S.range.a;
+  const a = clamp(S.playhead, 0, Math.max(0, songDur() - len));
+  S.loop = { on: true, a, b: a + len };
+  if (S.playing) seek(heardTime());
+  updateTransportUI(); setDirty();
+  toast(`Loop: ${len.toFixed(2)} s from ${fmtTime(a, 2)}`);
+};
 $('bInOutRange').onclick = e => {
   e.target.blur();
   if (S.inOut.in == null || S.inOut.out == null) return toast('Mark an In and an Out first (I and O)');
@@ -827,6 +846,25 @@ function toggleBig() {
 }
 $('bBig').onclick = e => { e.target.blur(); toggleBig(); };
 const setYFitUI = segInit('yFitSel', settings.yFit, v => { settings.yFit = v; S.yView = null; saveSettings(); });
+
+// ---------------------------------------------------------------- reset
+// Back to a clean start with the same clip (and song): no moves, no loop, no marks.
+function resetEverything() {
+  if (!S.clip && !activeTake().keys.length) return;
+  if (bounceOpen()) closeBounce(false);
+  if (S.playing) stop();
+  pushUndo();
+  S.takes = [{ name: 'Take 1', keys: [] }]; S.active = 0;
+  S.loop = { on: false, a: 0, b: 0 };
+  S.inOut = { in: null, out: null };
+  if (S.clip) S.range = { a: 0, b: S.clip.dur };
+  S.yView = null;
+  S.playhead = 0; S.jogTarget = S.liveVal = 0;
+  S.armed = false;
+  refreshTakes(); refreshInOut(); updateTransportUI(); fitView(); setDirty();
+  toast('Reset: same clip, clean slate. Ctrl+Z brings it all back.');
+}
+$('bReset').onclick = e => { e.target.blur(); resetEverything(); };
 
 // ---------------------------------------------------------------- takes
 function refreshTakes() {
@@ -1057,7 +1095,15 @@ const FRAME_HINTS = {
 function exportPlan() {
   const fr = S.clip.info.fpsRational;
   let t0 = 0, t1 = songDur();
+  const keys = activeTake().keys;
   if (settings.export.range === 'loop' && S.loop.b > S.loop.a) { t0 = S.loop.a; t1 = S.loop.b; }
+  else if (settings.export.range === 'moves' && keys.length) {
+    // from the first move to the end of the last one (plus its smoothing glide)
+    const fd = fr.den / fr.num;
+    t0 = Math.max(0, Math.floor(keys[0][0] / fd) * fd);
+    t1 = Math.min(songDur(), keys[keys.length - 1][0] + S.smoothingMs / 2000 + fd);
+    if (t1 - t0 < fd) t1 = t0 + fd;
+  }
   const n = Math.max(1, Math.floor((t1 - t0) * fr.num / fr.den + 1e-6));
   const curve = getCurve();
   const times = new Array(n);
@@ -1072,9 +1118,14 @@ function exportPlan() {
 }
 function exportSummary() {
   $('exFramesHint').textContent = FRAME_HINTS[settings.export.frames];
-  const loopBtn = $('exRange').querySelector('[data-v=loop]');
-  loopBtn.disabled = !(S.loop.b > S.loop.a);
-  if (loopBtn.disabled && settings.export.range === 'loop') { settings.export.range = 'song'; setExRange('song'); }
+  const hasLoop = S.loop.b > S.loop.a, hasKeys = activeTake().keys.length > 0;
+  $('exRange').querySelector('[data-v=loop]').disabled = !hasLoop;
+  $('exRange').querySelector('[data-v=moves]').disabled = !hasKeys;
+  $('exRange').querySelector('[data-v=song]').textContent = S.song ? 'Whole song' : `Whole timeline (${fmtTime(songDur(), 0)})`;
+  if ((settings.export.range === 'loop' && !hasLoop) || (settings.export.range === 'moves' && !hasKeys)) {
+    settings.export.range = hasKeys ? 'moves' : 'song'; setExRange(settings.export.range);
+  }
+  $('exRangeHint').textContent = hasLoop ? '' : 'No loop yet: drag on the ruler above the timeline, press L, or use ⟲ Loop = slider length.';
   const p = exportPlan();
   const fps = S.clip.fps;
   $('exSummary').innerHTML =
@@ -1088,6 +1139,7 @@ function openExport() {
   if (S.playing) stop();
   $('exAudio').checked = settings.export.audio;
   $('exAudio').disabled = !S.song;
+  if (!S.song && settings.export.range === 'song' && activeTake().keys.length) { settings.export.range = 'moves'; setExRange('moves'); }
   exportSummary();
   show('dlgExport');
 }
