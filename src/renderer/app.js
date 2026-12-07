@@ -33,6 +33,8 @@ const S = {
   mirror: false,
   inOut: { in: null, out: null }, // marks on the clip, seconds
   lock: false,    // keep every move between In and Out
+  stops: [],      // extra stops between In and Out (clip seconds)
+  stopOrder: 'seq', stopsBack: false, bounceSeed: 1,
   yView: null,    // custom up/down zoom of the curve lane {a, b}
   playhead: 0,
   playing: false,
@@ -83,9 +85,9 @@ function setDirty(d = true) {
 }
 
 // ---------------------------------------------------------------- undo
-function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active, inOut: { ...S.inOut } }; }
+function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active, inOut: { ...S.inOut }, stops: S.stops.slice() }; }
 function pushUndo() { S.undo.push(snapshot()); if (S.undo.length > 80) S.undo.shift(); S.redo = []; }
-function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); if (snap.inOut) { S.inOut = { ...snap.inOut }; refreshInOut(); } refreshTakes(); setDirty(); syncJogToCurve(); }
+function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); if (snap.inOut) { S.inOut = { ...snap.inOut }; } if (snap.stops) S.stops = snap.stops.slice(); resetReach(); refreshInOut(); refreshTakes(); setDirty(); syncJogToCurve(); }
 function undo() { if (!S.undo.length) return toast('Nothing to undo'); S.redo.push(snapshot()); restore(S.undo.pop()); }
 function redo() { if (!S.redo.length) return toast('Nothing to redo'); S.undo.push(snapshot()); restore(S.redo.pop()); }
 
@@ -109,6 +111,43 @@ function lockSpan() {
   return { a: Math.min(S.inOut.in, S.inOut.out), b: Math.max(S.inOut.in, S.inOut.out) };
 }
 function lim(v) { const L = lockSpan(); return L ? clamp(v, L.a, L.b) : v; }
+function activeStops() {
+  const L = lockSpan(); if (!L) return [];
+  return S.stops.filter(v => v > L.a + 1e-6 && v < L.b - 1e-6).sort((a, b) => a - b);
+}
+// Live stops: each new move to the right may only reach the next stop (then the next, ..., then Out).
+// With "stops going back too", each move to the left stops at a stop on the way down as well.
+const reach = { dir: 0, raw: null, max: null, min: null, hiI: 0, loI: 0 };
+function resetReach() { reach.dir = 0; reach.raw = null; reach.max = null; reach.min = null; reach.hiI = 0; reach.loI = 0; }
+function pickStop(list, idxKey, ok) {
+  const valid = list.filter(ok);
+  if (!valid.length) return null;
+  if (S.stopOrder === 'random') return valid[Math.floor(Math.random() * valid.length)];
+  for (let n = 0; n < list.length; n++) { const v = list[(reach[idxKey] + n) % list.length]; if (ok(v)) { reach[idxKey] = (reach[idxKey] + n + 1) % list.length; return v; } }
+  return null;
+}
+// raw = where the slider/MIDI asks to go (already inside In/Out). Returns where the clip may go.
+function applyReach(raw) {
+  const L = lockSpan(), stops = activeStops();
+  if (!L || !stops.length) { reach.raw = raw; return raw; }
+  const cur = S.jogTarget;
+  if (reach.raw != null) {
+    const dv = raw - reach.raw, thr = 0.5 / S.clip.fps;
+    if (Math.abs(dv) > thr) {
+      const dir = dv > 0 ? 1 : -1;
+      if (dir !== reach.dir) {
+        reach.dir = dir;
+        if (dir > 0) { reach.min = null; reach.max = pickStop(stops.concat([L.b]), 'hiI', v => v > cur + 1e-6); }
+        else { reach.max = null; reach.min = S.stopsBack ? pickStop(stops.slice().reverse().concat([L.a]), 'loI', v => v < cur - 1e-6) : null; }
+      }
+      reach.raw = raw;
+    }
+  } else reach.raw = raw;
+  let v = raw;
+  if (reach.max != null) v = Math.min(v, Math.max(reach.max, reach.dir > 0 ? cur : -Infinity));
+  if (reach.min != null) v = Math.max(v, Math.min(reach.min, reach.dir < 0 ? cur : Infinity));
+  return v;
+}
 function yRange() {
   if (!S.clip) return { a: 0, b: 1 };
   if (S.yView) return S.yView;
@@ -200,6 +239,7 @@ function play() {
   S.playing = true;
   rec.active = S.armed;
   rec.segs = []; rec.cur = null; rec.prevT = from;
+  resetReach();
   startAudio(from);
   updateTransportUI();
 }
@@ -317,7 +357,7 @@ async function loadClip(p) {
     const fps = r.info.fpsRational.num / r.info.fpsRational.den;
     S.clip = { path: p, info: r.info, frames: r.frames, fps, dur: Math.max(1 / fps, (r.frames - 1) / fps), bitmaps, aspect: bitmaps[0].width / bitmaps[0].height };
     const keepRange = S.range.b > S.range.a && S.range.b <= S.clip.dur + 1e-6 && S._keepRange;
-    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; S.lock = false; }
+    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; S.lock = false; S.stops = []; }
     S.yView = null;
     S._keepRange = false;
     S.jogTarget = S.liveVal = clamp(S.jogTarget, 0, S.clip.dur);
@@ -454,6 +494,15 @@ function drawJog() {
     g.fillStyle = 'rgba(5,9,13,.78)';
     const la = clamp(xOf(L.a), pad, w - pad), lb = clamp(xOf(L.b), pad, w - pad);
     g.fillRect(0, 0, la, h); g.fillRect(lb, 0, w - lb, h);
+    // stops: the one you're heading for is bright
+    for (const sv of activeStops()) {
+      const x = xOf(sv); if (x < pad || x > w - pad) continue;
+      const next = (reach.max != null && Math.abs(reach.max - sv) < 1e-6) || (reach.min != null && Math.abs(reach.min - sv) < 1e-6);
+      g.fillStyle = next ? COL.gold : 'rgba(242,193,78,.45)';
+      g.fillRect(Math.round(x) - d, 4 * d, (next ? 3 : 2) * d, h - 8 * d);
+    }
+    const capOut = reach.max != null && Math.abs(reach.max - L.b) < 1e-6;
+    if (capOut) { g.fillStyle = COL.rec; g.fillRect(clamp(xOf(L.b), pad, w - pad) - d, 4 * d, 3 * d, h - 8 * d); }
   }
   // track groove
   g.fillStyle = COL.badge; g.fillRect(pad, h / 2 - 3 * d, tw, 6 * d);
@@ -478,7 +527,7 @@ function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcT
 function jogFromEvent(e) {
   const cv = $('jogCanvas'), r = cv.getBoundingClientRect();
   const pos = clamp((e.clientX - r.left - JOG_PAD) / (r.width - 2 * JOG_PAD), 0, 1);
-  S.jogTarget = lim(S.range.a + pos * (S.range.b - S.range.a));
+  S.jogTarget = applyReach(lim(S.range.a + pos * (S.range.b - S.range.a)));
   onJogInput();
 }
 (() => {
@@ -527,6 +576,7 @@ function drawClipBar() {
     g.beginPath(); g.moveTo(mx, h); g.lineTo(mx + (left ? 9 : -9) * d, h); g.lineTo(mx, h - 9 * d); g.closePath(); g.fill();
   };
   mark(S.inOut.in, '#7ddc8a', true); mark(S.inOut.out, COL.rec, false);
+  for (const sv of S.stops) { const sx = xOf(sv); g.fillStyle = COL.gold; g.fillRect(sx - d, 0, 2 * d, h); g.beginPath(); g.moveTo(sx - 6 * d, 0); g.lineTo(sx + 6 * d, 0); g.lineTo(sx, 8 * d); g.closePath(); g.fill(); g.beginPath(); g.moveTo(sx - 6 * d, h); g.lineTo(sx + 6 * d, h); g.lineTo(sx, h - 8 * d); g.closePath(); g.fill(); }
   const x = xOf(S.display);
   g.fillStyle = COL.blue; g.fillRect(x - d, 0, 2 * d, h);
   const fr = Math.round((S.range.b - S.range.a) * c.fps);
@@ -556,6 +606,12 @@ document.querySelectorAll('.rangeBtns button[data-r]').forEach(b => b.addEventLi
     if (!S.clip) return;
     cv.setPointerCapture(e.pointerId);
     const t = tOf(e), tol = pxToT(7);
+    const hit = markHit(t, tol);
+    if (hit) {
+      pushUndo();
+      if (e.button === 2 || e.detail === 2) { if (hit.stop != null) { S.stops.splice(hit.stop, 1); afterStopsChange(); } drag = null; return; }
+      drag = { mode: 'mark', hit }; return;
+    }
     if (Math.abs(t - S.range.a) < tol) drag = { mode: 'a' };
     else if (Math.abs(t - S.range.b) < tol) drag = { mode: 'b' };
     else if (t > S.range.a && t < S.range.b) drag = { mode: 'move', off: t - S.range.a };
@@ -564,14 +620,22 @@ document.querySelectorAll('.rangeBtns button[data-r]').forEach(b => b.addEventLi
   cv.addEventListener('pointermove', e => {
     if (!S.clip) return;
     const t = tOf(e), tol = pxToT(7);
+    if (drag && drag.mode === 'mark') {
+      const v = snapFrame(t);
+      if (drag.hit.stop != null) S.stops[drag.hit.stop] = v; else S.inOut[drag.hit.which] = v;
+      S.jogTarget = S.liveVal = v;
+      afterStopsChange(); return;
+    }
+    if (!drag && markHit(t, tol)) { cv.style.cursor = 'ew-resize'; return; }
     if (!drag) { cv.style.cursor = (Math.abs(t - S.range.a) < tol || Math.abs(t - S.range.b) < tol) ? 'ew-resize' : (t > S.range.a && t < S.range.b ? 'grab' : 'pointer'); return; }
     const len = S.range.b - S.range.a;
     if (drag.mode === 'a') setRange(Math.min(t, S.range.b - 2 / S.clip.fps), S.range.b);
     else if (drag.mode === 'b') setRange(S.range.a, Math.max(t, S.range.a + 2 / S.clip.fps));
     else setRange(t - drag.off, t - drag.off + len);
   });
-  const up = () => { drag = null; };
+  const up = () => { if (drag && drag.mode === 'mark') syncJogToCurve(); drag = null; };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('contextmenu', e => e.preventDefault());
 })();
 
 // timeline ----
@@ -656,6 +720,7 @@ function drawTimeline(t) {
     // In / Out marks
     const markLine = (v, col) => { if (v == null) return; g.fillStyle = col; for (let x = 0; x < w; x += 10 * d) g.fillRect(x, Math.round(Y(v)), 5 * d, d); };
     markLine(S.inOut.in, '#7ddc8a'); markLine(S.inOut.out, COL.rec);
+    for (const sv of S.stops) markLine(sv, COL.gold);
     const LK = lockSpan();
     if (LK) { g.fillStyle = 'rgba(5,9,13,.45)'; g.fillRect(0, Y(yr.b) - 2 * d, w, Y(LK.b) - Y(yr.b) + 2 * d); g.fillRect(0, Y(LK.a), w, Y(yr.a) - Y(LK.a) + 8 * d); }
     const curve = getCurve();
@@ -726,6 +791,7 @@ function drawTimeline(t) {
       const v = S.inOut[which]; if (v == null) continue;
       const dd = Math.abs(yOf(v, h) - y); if (dd < bd) { bd = dd; best = which; }
     }
+    S.stops.forEach((v, i) => { const dd = Math.abs(yOf(v, h) - y); if (dd < bd) { bd = dd; best = 'stop' + i; } });
     return best;
   };
   const vAt = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return lim(clamp(yr.a + (cTop + cH - 6 - y) / (cH - 12) * (yr.b - yr.a), 0, S.clip.dur)); };
@@ -738,6 +804,7 @@ function drawTimeline(t) {
     if (p.y < RULER + WAVE || !S.clip) { drag = { mode: 'scrub' }; seek(t); return; }
     // dragging an In/Out line: moves the mark and stretches the moves with it
     const mk = !S.playing && markAt(p.y, p.h);
+    if (mk && mk.startsWith('stop')) { pushUndo(); drag = { mode: 'stopline', i: +mk.slice(4) }; return; }
     if (mk) {
       pushUndo();
       const L = S.loop.on && S.loop.b > S.loop.a ? { a: S.loop.a, b: S.loop.b } : null;
@@ -762,6 +829,10 @@ function drawTimeline(t) {
     const t = clamp(tAt(p.x), 0, songDur());
     if (drag.mode === 'pan') { S.view.t0 = Math.max(0, drag.t0 - (p.x - drag.x) / S.view.pps); return; }
     if (drag.mode === 'scrub') { if (!S.playing) seek(t); return; }
+    if (drag.mode === 'stopline') {
+      S.stops[drag.i] = snapFrame(vRaw(p.y, p.h)); S.jogTarget = S.liveVal = S.stops[drag.i];
+      afterStopsChange(); return;
+    }
     if (drag.mode === 'mark') {
       const nv = snapFrame(vRaw(p.y, p.h));
       S.inOut[drag.which] = nv;
@@ -803,7 +874,7 @@ function drawTimeline(t) {
     if (drag.mode === 'draw') S.jogTarget = S.liveVal = v; else syncJogToCurve();
   });
   const up = e => {
-    if (drag && drag.mode === 'mark') syncJogToCurve();
+    if (drag && (drag.mode === 'mark' || drag.mode === 'stopline')) { S.stops.sort((a, b) => a - b); syncJogToCurve(); }
     if (drag && drag.mode === 'ruler' && !drag.moved) seek(clamp(tAt(pos(e).x), 0, songDur()));
     drag = null;
   };
@@ -873,6 +944,13 @@ function tick(now) {
 function snapFrame(v) { return S.clip ? clamp(Math.round(v * S.clip.fps) / S.clip.fps, 0, S.clip.dur) : v; }
 function refreshInOut() {
   $('bLock').classList.toggle('on', S.lock);
+  $('bStop').textContent = S.stops.length ? `◆ Stops: ${S.stops.length}` : '◆ Add stop';
+  $('stopOpts').classList.toggle('hidden', !S.stops.length);
+  $('stopsBack').checked = S.stopsBack;
+  [...$('stopOrderSel').querySelectorAll('button')].forEach(b => b.classList.toggle('on', b.dataset.v === S.stopOrder));
+  [...$('bnOrderSel').querySelectorAll('button')].forEach(b => b.classList.toggle('on', b.dataset.v === S.stopOrder));
+  $('bnBack').checked = S.stopsBack;
+  $('bnShuffle').classList.toggle('hidden', S.stopOrder !== 'random');
   const f = v => v == null ? '—' : `${v.toFixed(3)} s (frame ${Math.round(v * S.clip.fps) + 1})`;
   $('inOutInfo').textContent = S.clip && (S.inOut.in != null || S.inOut.out != null) ? `In ${f(S.inOut.in)} · Out ${f(S.inOut.out)}` : '';
 }
@@ -888,10 +966,34 @@ function markOut() {
 }
 $('bMarkIn').onclick = e => { e.target.blur(); markIn(); };
 $('bMarkOut').onclick = e => { e.target.blur(); markOut(); };
-$('bClearInOut').onclick = e => { e.target.blur(); S.inOut = { in: null, out: null }; S.lock = false; setDirty(); refreshInOut(); };
+$('bClearInOut').onclick = e => { e.target.blur(); pushUndo(); S.inOut = { in: null, out: null }; S.stops = []; S.lock = false; resetReach(); setDirty(); refreshInOut(); };
+// which In/Out/stop marker is at clip time t (within tol)
+function markHit(t, tol) {
+  let best = null, bd = tol;
+  S.stops.forEach((v, i) => { const dd = Math.abs(v - t); if (dd < bd) { bd = dd; best = { stop: i }; } });
+  for (const which of ['in', 'out']) { const v = S.inOut[which]; if (v != null && Math.abs(v - t) < bd) { bd = Math.abs(v - t); best = { which }; } }
+  return best;
+}
+function afterStopsChange() { resetReach(); refreshInOut(); setDirty(); if (bounceOpen()) applyBouncePreview(); }
+function toggleStop() {
+  if (!S.clip) return;
+  const v = snapFrame(S.display), tol = 0.5 / S.clip.fps;
+  const i = S.stops.findIndex(x => Math.abs(x - v) < tol);
+  pushUndo();
+  if (i >= 0) { S.stops.splice(i, 1); toast('Stop removed'); }
+  else {
+    if (S.stops.length >= 3) { S.undo.pop(); return toast('Up to 3 stops. Remove one first (press S on it, or double-click it on the clip strip).'); }
+    S.stops.push(v); S.stops.sort((a, b) => a - b);
+    toast(S.lock ? 'Stop added' : 'Stop added. Turn on 🔒 Keep within In/Out to use it while dragging.');
+  }
+  afterStopsChange();
+}
+$('bStop').onclick = e => { e.target.blur(); toggleStop(); };
+segInit('stopOrderSel', S.stopOrder, v => { S.stopOrder = v; afterStopsChange(); });
+$('stopsBack').onchange = e => { S.stopsBack = e.target.checked; e.target.blur(); afterStopsChange(); };
 function toggleLock() {
   if (!S.lock && (S.inOut.in == null || S.inOut.out == null)) return toast('Mark an In and an Out first (I and O)');
-  S.lock = !S.lock; setDirty(); refreshInOut();
+  S.lock = !S.lock; resetReach(); setDirty(); refreshInOut();
   if (S.lock) { S.jogTarget = S.liveVal = lim(S.jogTarget); toast('Moves stay between In and Out (also in playback and export)'); }
 }
 $('bLock').onclick = e => { e.target.blur(); toggleLock(); };
@@ -926,7 +1028,7 @@ function resetEverything() {
   pushUndo();
   S.takes = [{ name: 'Take 1', keys: [] }]; S.active = 0;
   S.loop = { on: false, a: 0, b: 0 };
-  S.inOut = { in: null, out: null }; S.lock = false;
+  S.inOut = { in: null, out: null }; S.lock = false; S.stops = []; resetReach();
   if (S.clip) S.range = { a: 0, b: S.clip.dur };
   S.yView = null;
   S.playhead = 0; S.jogTarget = S.liveVal = 0;
@@ -1067,9 +1169,9 @@ function onMidi(ev) {
     const { a, b } = S.range;
     if (m.jogMode === 'rel' && d.type === 'cc') {
       const delta = d2 < 64 ? d2 : d2 - 128;
-      S.jogTarget = lim(clamp(S.jogTarget + delta * m.sens * (b - a) / 200, a, b));
+      S.jogTarget = applyReach(lim(clamp((reach.raw ?? S.jogTarget) + delta * m.sens * (b - a) / 200, a, b)));
     } else {
-      S.jogTarget = lim(a + value * (b - a));
+      S.jogTarget = applyReach(lim(a + value * (b - a)));
     }
     input.lastMidi = performance.now();
     onJogInput();
@@ -1107,7 +1209,15 @@ function applyBouncePreview() {
   const Apos = lim(clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur)), Bpos = lim(clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur));
   const w = bounceWhere();
   if (!w) { setKeys(bounceBase.keys); return toast('Make a loop region first (drag on the ruler), or pick another "Apply to"'); }
-  const keys = C.bounce({ t0: w.t0, t1: w.t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start });
+  const o = { t0: w.t0, t1: w.t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start };
+  const lo = Math.min(Apos, Bpos), hi = Math.max(Apos, Bpos);
+  const useStops = $('bnStops').checked && S.stops.some(v => v > lo + 1e-6 && v < hi - 1e-6);
+  if (useStops) {
+    const count = Math.ceil((w.t1 - w.t0) / (60 / S.bpm * settings.bounce.every)) + 4;
+    const seq = C.stopSequence({ A: Apos, B: Bpos, stops: S.stops, back: S.stopsBack, random: S.stopOrder === 'random', seed: S.bounceSeed, count, startWith: settings.bounce.start });
+    o.points = j => seq[Math.min(j, seq.length - 1)];
+  }
+  const keys = C.bounce(o);
   setKeys(keys.length ? C.replaceRange(bounceBase.keys, w.t0, w.t1, keys) : bounceBase.keys);
 }
 function openBounce() {
@@ -1120,6 +1230,9 @@ function openBounce() {
   if (settings.bounce.where === 'loop' && !(S.loop.b > S.loop.a)) { settings.bounce.where = 'fromPlayhead'; setBnWhere('fromPlayhead'); }
   pushUndo();
   bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead };
+  $('bnStopsRow').classList.toggle('hidden', !S.stops.length);
+  $('bnStopsLabel').classList.toggle('hidden', !S.stops.length);
+  $('bnStops').checked = S.stops.length > 0;
   show('dlgBounce');
   applyBouncePreview();
 }
@@ -1146,6 +1259,10 @@ $('bnAcur').onclick = e => { e.target.blur(); $('bnA').value = S.display.toFixed
 $('bnBcur').onclick = e => { e.target.blur(); $('bnB').value = S.display.toFixed(3); applyBouncePreview(); };
 ['bnA', 'bnB'].forEach(id => $(id).addEventListener('input', applyBouncePreview));
 ['bnEvery', 'bnShape', 'bnStart', 'bnWhere'].forEach(id => $(id).addEventListener('click', () => setTimeout(applyBouncePreview, 0)));
+$('bnStops').onchange = () => applyBouncePreview();
+segInit('bnOrderSel', S.stopOrder, v => { S.stopOrder = v; afterStopsChange(); });
+$('bnBack').onchange = e => { S.stopsBack = e.target.checked; e.target.blur(); afterStopsChange(); };
+$('bnShuffle').onclick = e => { e.target.blur(); S.bounceSeed = (Math.random() * 1e9) | 0 || 1; setDirty(); applyBouncePreview(); };
 $('bBnPlay').onclick = e => { e.target.blur(); previewBounce(); };
 $('bBnCancel').onclick = () => closeBounce(false);
 $('bBnGo').onclick = () => closeBounce(true);
@@ -1253,7 +1370,7 @@ function projectData() {
     app: 'NiceMoves', version: 1,
     clipPath: S.clip ? S.clip.path : null, songPath: S.song ? S.song.path : null,
     bpm: S.bpm, beatOffset: S.beatOffset, beatsPerBar: S.beatsPerBar,
-    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut, lock: S.lock,
+    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut, lock: S.lock, stops: S.stops, stopOrder: S.stopOrder, stopsBack: S.stopsBack, bounceSeed: S.bounceSeed,
     active: S.active,
     takes: S.takes.map(t => ({ name: t.name, keys: t.keys.map(k => [r4(k[0]), r4(k[1])]) }))
   };
@@ -1298,7 +1415,7 @@ async function openProject(p) {
   S.takes = (d.takes && d.takes.length ? d.takes : [{ name: 'Take 1', keys: [] }]).map(t => ({ name: t.name, keys: t.keys || [] }));
   S.active = clamp(d.active || 0, 0, S.takes.length - 1);
   S.bpm = d.bpm || 128; S.beatOffset = d.beatOffset || 0; S.beatsPerBar = d.beatsPerBar || 4;
-  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.lock = !!d.lock; S.yView = null;
+  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.lock = !!d.lock; S.stops = Array.isArray(d.stops) ? d.stops.slice(0, 3) : []; S.stopOrder = d.stopOrder === 'random' ? 'random' : 'seq'; S.stopsBack = !!d.stopsBack; S.bounceSeed = d.bounceSeed || 1; resetReach(); S.yView = null;
   S.undo = []; S.redo = []; S.playhead = 0;
   const range = d.range;
   const clip = await locate(d.clipPath, 'video');
@@ -1364,6 +1481,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'o') markOut();
   else if (k === 'f') toggleBig();
   else if (k === 'k') toggleLock();
+  else if (k === 's') toggleStop();
   else if (e.key === 'Home') { e.preventDefault(); seek(S.loop.on ? S.loop.a : 0); S.view.t0 = 0; }
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.clip) {
     e.preventDefault();

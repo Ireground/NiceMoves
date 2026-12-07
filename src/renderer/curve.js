@@ -87,22 +87,21 @@
     punchy: f => 1 - Math.pow(1 - f, 3) // fast start, soft landing
   };
 
-  // Forward/back dance: from A to B on one step, back to A on the next, locked to the beat grid.
+  // Forward/back dance locked to the beat grid.
+  // Default: A -> B -> A -> B ... (or starting at B).
+  // With o.points(j): step j goes from points(j) to points(j+1) (used for stops).
   function bounce(o) {
     const step = (60 / o.bpm) * o.beats;
     if (!(step > 0.005) || !(o.t1 > o.t0)) return [];
     const keys = [];
-    let k = Math.floor((o.t0 - o.offset) / step + 1e-9);
-    let s = o.offset + k * step;
-    // even steps go A->B (or B->A if starting at B)
-    let parity = ((k % 2) + 2) % 2;
+    const k0 = Math.floor((o.t0 - o.offset) / step + 1e-9);
+    let s = o.offset + k0 * step;
     const startB = o.startWith === 'B';
-    const from = p => ((p === 0) !== startB) ? o.A : o.B;
-    const to = p => ((p === 0) !== startB) ? o.B : o.A;
-    if (o.shape === 'snap') keys.push([o.t0, s < o.t0 - 1e-9 ? to(parity) : from(parity)]);
+    const pt = o.points || (j => ((((k0 + j) % 2) + 2) % 2 === 0) !== startB ? o.A : o.B);
+    if (o.shape === 'snap') keys.push([o.t0, s < o.t0 - 1e-9 ? pt(1) : pt(0)]);
     const dt = 0.01;
-    while (s < o.t1) {
-      const P = from(parity), Q = to(parity);
+    for (let j = 0; s < o.t1; j++, s += step) {
+      const P = pt(j), Q = pt(j + 1);
       if (o.shape === 'snap') {
         keys.push([s, Q]);
       } else {
@@ -112,12 +111,47 @@
           if (tt >= o.t0) keys.push([tt, P + (Q - P) * fn(Math.min(1, t / step))]);
         }
       }
-      s += step; parity ^= 1;
     }
     return keys.filter(k2 => k2[0] >= o.t0 && k2[0] <= o.t1).sort((a, b) => a[0] - b[0]);
   }
 
-  const api = { RATE, findIdx, holdAt, replaceRange, eraseRange, smooth, sample, bounce };
+  // Seeded random numbers, so a "random" bounce looks the same every time until you reshuffle.
+  function rng(seed) {
+    let x = (seed >>> 0) || 1;
+    return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+  }
+
+  // The positions a dance with stops visits: low, high, low, high...
+  // highs: the stops then Out, in order or shuffled; lows: In (or the stops on the way back too).
+  function stopSequence(o) {
+    const lo = Math.min(o.A, o.B), hi = Math.max(o.A, o.B);
+    const stops = (o.stops || []).filter(v => v > lo + 1e-6 && v < hi - 1e-6).sort((a, b) => a - b);
+    const highs = stops.concat([hi]);
+    const lows = o.back ? stops.slice().reverse().concat([lo]) : [lo];
+    const r = rng(o.seed || 1);
+    const pick = (list, i, ok) => {
+      const valid = list.filter(ok);
+      if (!valid.length) return null;
+      if (o.random) return valid[Math.floor(r() * valid.length)];
+      for (let n = 0; n < list.length; n++) { const v = list[(i + n) % list.length]; if (ok(v)) return v; }
+      return null;
+    };
+    const seq = [lo];
+    let hi_i = 0, lo_i = 0;
+    while (seq.length < o.count) {
+      const cur = seq[seq.length - 1];
+      const up = pick(highs, hi_i++, v => v > cur + 1e-6);
+      seq.push(up == null ? hi : up);
+      if (seq.length >= o.count) break;
+      const top = seq[seq.length - 1];
+      const down = pick(lows, lo_i++, v => v < top - 1e-6);
+      seq.push(down == null ? lo : down);
+    }
+    if (o.startWith === 'B') seq.shift();
+    return seq;
+  }
+
+  const api = { RATE, findIdx, holdAt, replaceRange, eraseRange, smooth, sample, bounce, stopSequence, rng };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Curve = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -124,3 +124,8 @@ body.big .jog { padding-top: 4px; }
 body.big #jogCanvas { height: 46px; }
 body.big .timeline { flex: 1; height: auto; min-height: 0; }
 body.big #bBig { background: rgba(242,193,78,.18); }
+
+.stopBtn { color: var(--gold); }
+.stopOpts { display: inline-flex; align-items: center; gap: 6px; }
+.stopOpts .seg button { padding: 2px 8px; }
+.rangeBtns { flex-wrap: wrap; row-gap: 4px; }
