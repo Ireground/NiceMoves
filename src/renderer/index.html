@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: blob:; media-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>NiceMoves</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="logo">Nice<b>Moves</b></div>
+  <button id="bOpenClip" title="Open a video clip">🎞 Clip…</button>
+  <button id="bOpenSong" title="Open the song to dance to">🎵 Song…</button>
+  <span class="sep"></span>
+  <button id="bOpen" title="Open a project (Ctrl+O)">Open…</button>
+  <button id="bSave" title="Save project (Ctrl+S)">Save</button>
+  <button id="bSaveAs" title="Save project as… (Ctrl+Shift+S)">Save As…</button>
+  <span class="sep"></span>
+  <button id="bExport" class="accent" title="Export the dance as a 1920×1080 video (Ctrl+E)">Export video…</button>
+  <span class="grow"></span>
+  <span id="fileInfo" class="dim"></span>
+  <button id="bMidi" title="MIDI controller setup">🎛 MIDI</button>
+  <button id="bHelp" title="How it works and shortcuts">?</button>
+</header>
+
+<section class="stage">
+  <div class="previewWrap" id="previewWrap">
+    <canvas id="preview"></canvas>
+    <div id="dropHint" class="dropHint">
+      <div class="big">Drop a video clip and a song here</div>
+      <div class="dim">or use 🎞 Clip… and 🎵 Song… at the top</div>
+    </div>
+    <div id="hud" class="hud"></div>
+    <div id="recBadge" class="recBadge">● REC</div>
+  </div>
+
+  <aside class="side">
+    <div class="group">
+      <div class="label">Take</div>
+      <div class="row"><select id="takeSel"></select></div>
+      <div class="row btns">
+        <button id="bTakeNew" title="New empty take">New</button>
+        <button id="bTakeDup" title="Copy this take to keep a version">Duplicate</button>
+        <button id="bTakeRen">Rename</button>
+        <button id="bTakeDel">Delete</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <div class="label">Smoothing <span id="smoothVal" class="val"></span></div>
+      <input type="range" id="smooth" min="0" max="300" step="5" title="Each jerky jump becomes a glide this long. You can change it after recording.">
+    </div>
+
+    <div class="group">
+      <div class="label">Recording</div>
+      <div class="row seg" id="writeMode">
+        <button data-v="latch" title="Starts writing when you first touch the slider and keeps writing until you stop">Latch</button>
+        <button data-v="touch" title="Writes only while you hold the slider; old moves play when you let go">Touch</button>
+      </div>
+      <div class="row seg" id="speedSel" title="Practise or record with the song slowed down. The moves still land on the beat at normal speed.">
+        <button data-v="0.5">50%</button><button data-v="0.75">75%</button><button data-v="1">100%</button>
+      </div>
+      <label class="check"><input type="checkbox" id="stopReturn"> Stop jumps back to where play started</label>
+    </div>
+
+    <div class="group">
+      <button id="bBounce" class="wide accent2" title="Generate a forward/back dance on the beat (B)">⇄ Auto-bounce…</button>
+    </div>
+
+    <div class="group">
+      <label class="check"><input type="checkbox" id="blendPrev"> Blend frames in preview</label>
+      <label class="check"><input type="checkbox" id="mirror"> Mirror (flip left/right)</label>
+    </div>
+  </aside>
+</section>
+
+<section class="clipbar">
+  <div class="rangeBtns">
+    <span class="dim">Slider covers</span>
+    <button data-r="all">Whole clip</button>
+    <button data-r="4">4 s</button>
+    <button data-r="2">2 s</button>
+    <button data-r="1">1 s</button>
+    <button data-r="0.5">½ s</button>
+    <span id="rangeInfo" class="dim"></span>
+  </div>
+  <canvas id="clipCanvas"></canvas>
+</section>
+
+<section class="jog">
+  <canvas id="jogCanvas" title="Drag left and right to move the animal"></canvas>
+</section>
+
+<section class="transport">
+  <button id="bHome" title="Go to start (Home)">⏮</button>
+  <button id="bPlay" class="play" title="Play / Stop (Space)">▶</button>
+  <button id="bRec" class="rec" title="Arm recording (R)">●</button>
+  <button id="bLoop" title="Loop the selected region (L). Drag on the ruler to choose it.">⟲ Loop</button>
+  <span id="timeDisp" class="time">0:00.000</span>
+  <span id="barDisp" class="dim barDisp"></span>
+  <span class="sep"></span>
+  <input type="number" id="bpm" min="30" max="300" step="0.01" title="Song tempo"> <span class="dim">BPM</span>
+  <button id="bTap" title="Tap along with the song (T)">Tap</button>
+  <button id="bBeatHere" title="Make a bar start at the playhead, so the grid lines up with the song">Bar starts here</button>
+  <label class="check"><input type="checkbox" id="click"> Click</label>
+  <span class="grow"></span>
+  <span class="dim tools">Curve:</span>
+  <div class="seg" id="toolSel">
+    <button data-v="draw" title="Drag in the curve lane to draw moves by hand">✎ Draw</button>
+    <button data-v="erase" title="Drag in the curve lane to erase moves">⌫ Erase</button>
+  </div>
+  <button id="bUndo" title="Undo (Ctrl+Z)">↶</button>
+  <button id="bRedo" title="Redo (Ctrl+Y)">↷</button>
+  <button id="bFit" title="Show the whole song">Fit</button>
+</section>
+
+<section class="timeline">
+  <canvas id="tlCanvas"></canvas>
+</section>
+
+<!-- loading overlay -->
+<div id="busy" class="overlay hidden">
+  <div class="card small">
+    <div id="busyText">Loading…</div>
+    <div class="bar"><div id="busyBar"></div></div>
+    <div class="row right"><button id="bBusyCancel" class="hidden">Cancel</button></div>
+  </div>
+</div>
+
+<!-- export -->
+<div id="dlgExport" class="overlay hidden">
+  <div class="card">
+    <h2>Export video</h2>
+    <div class="form">
+      <label>Part of the song</label>
+      <div class="seg" id="exRange"><button data-v="song">Whole song</button><button data-v="loop">Loop region</button></div>
+      <label>Frames</label>
+      <div>
+        <div class="seg" id="exFrames">
+          <button data-v="none">Sharp</button><button data-v="blend">Blend</button><button data-v="flow2">Optical flow 2×</button><button data-v="flow3">Optical flow 3×</button>
+        </div>
+        <div class="hint" id="exFramesHint"></div>
+      </div>
+      <label>Framing</label>
+      <div class="seg" id="exFit"><button data-v="fit">Fit (black bars if needed)</button><button data-v="fill">Fill (crop)</button></div>
+      <label>Format</label>
+      <div class="seg" id="exFmt"><button data-v="mp4">MP4 (H.264)</button><button data-v="prores">MOV (ProRes 422 HQ)</button></div>
+      <label></label>
+      <label class="check"><input type="checkbox" id="exAudio"> Include the song (just for checking; leave off for Premiere)</label>
+    </div>
+    <div id="exSummary" class="summary"></div>
+    <div class="row right">
+      <button id="bExCancel">Cancel</button>
+      <button id="bExGo" class="accent">Export…</button>
+    </div>
+  </div>
+</div>
+
+<!-- auto-bounce -->
+<div id="dlgBounce" class="overlay hidden">
+  <div class="card">
+    <h2>Auto-bounce</h2>
+    <div class="hint">Moves the clip forward and back on the beat, like your chop-and-reverse edits. Perform over any part of it afterwards.</div>
+    <div class="form">
+      <label>Position A</label>
+      <div class="row"><input type="number" id="bnA" step="0.001"> <span class="dim">s</span> <button id="bnAcur">Use current frame</button></div>
+      <label>Position B</label>
+      <div class="row"><input type="number" id="bnB" step="0.001"> <span class="dim">s</span> <button id="bnBcur">Use current frame</button></div>
+      <label></label>
+      <div class="hint">Tip: A and B start at the two ends of the slider range.</div>
+      <label>One move every</label>
+      <div class="seg" id="bnEvery"><button data-v="0.25">¼ beat</button><button data-v="0.5">½ beat</button><button data-v="1">1 beat</button><button data-v="2">2 beats</button><button data-v="4">1 bar</button></div>
+      <label>Motion</label>
+      <div class="seg" id="bnShape"><button data-v="smooth">Smooth</button><button data-v="punchy">Punchy</button><button data-v="linear">Linear</button><button data-v="snap">Snap</button></div>
+      <label>Start at</label>
+      <div class="seg" id="bnStart"><button data-v="A">A</button><button data-v="B">B</button></div>
+      <label>Apply to</label>
+      <div class="seg" id="bnWhere"><button data-v="loop">Loop region</button><button data-v="fromPlayhead">Playhead → end</button><button data-v="song">Whole song</button></div>
+    </div>
+    <div class="row right">
+      <button id="bBnCancel">Cancel</button>
+      <button id="bBnGo" class="accent">Bounce it</button>
+    </div>
+  </div>
+</div>
+
+<!-- MIDI -->
+<div id="dlgMidi" class="overlay hidden">
+  <div class="card">
+    <h2>MIDI controller</h2>
+    <div id="midiStatus" class="hint"></div>
+    <div class="form">
+      <label>Jog</label>
+      <div class="row"><span id="mJog" class="mapping">—</span><button data-learn="jog">Learn</button><button data-clear="jog">Clear</button></div>
+      <label>Jog type</label>
+      <div>
+        <div class="seg" id="mJogMode"><button data-v="abs">Fader / knob</button><button data-v="rel">Endless encoder / jog wheel</button></div>
+        <div class="hint">Faders that send pitch bend (Mackie-style) give the finest control: 16,384 steps instead of 128.</div>
+      </div>
+      <label>Encoder speed</label>
+      <div class="row"><input type="range" id="mSens" min="0.1" max="4" step="0.1"> <span id="mSensVal" class="val"></span></div>
+      <label>Play / Stop</label>
+      <div class="row"><span id="mPlay" class="mapping">—</span><button data-learn="play">Learn</button><button data-clear="play">Clear</button></div>
+      <label>Record</label>
+      <div class="row"><span id="mRec" class="mapping">—</span><button data-learn="rec">Learn</button><button data-clear="rec">Clear</button></div>
+      <label>Last message</label>
+      <div id="mLast" class="mapping wide">—</div>
+    </div>
+    <div class="hint">Click Learn, then move the fader or press the button on your controller.</div>
+    <div class="row right"><button id="bMidiClose" class="accent">Done</button></div>
+  </div>
+</div>
+
+<!-- help -->
+<div id="dlgHelp" class="overlay hidden">
+  <div class="card wideCard">
+    <h2>NiceMoves</h2>
+    <div class="helpCols">
+      <div>
+        <h3>How it works</h3>
+        <ol>
+          <li>Load a <b>clip</b> and a <b>song</b> (drop them on the window).</li>
+          <li>Pick how much of the clip the slider covers (<i>Slider covers</i>), or drag the box on the clip strip.</li>
+          <li>Arm <b>●</b> and press <b>Play</b>. The song plays normally; drag the big slider to the beat. Stop when done.</li>
+          <li>Nothing is screen-recorded: your moves are saved as a curve, so you can change <b>Smoothing</b> afterwards.</li>
+          <li>Fix a part: put the playhead (or a loop) there, record again. Only the part you touch is replaced.</li>
+          <li><b>Export video…</b> renders a full 1920×1080 video at the clip's frame rate from your original file.</li>
+        </ol>
+        <h3>Curve lane</h3>
+        <p>The blue line under the waveform is your dance. Use ✎ Draw or ⌫ Erase to fix it by hand. Ctrl + mouse wheel zooms, the wheel scrolls.</p>
+      </div>
+      <div>
+        <h3>Shortcuts</h3>
+        <table class="keys">
+          <tr><td>Space</td><td>Play / Stop</td></tr>
+          <tr><td>R</td><td>Arm recording</td></tr>
+          <tr><td>L</td><td>Loop on / off</td></tr>
+          <tr><td>Home</td><td>Go to start (or loop start)</td></tr>
+          <tr><td>← / →</td><td>One frame back / forward</td></tr>
+          <tr><td>T</td><td>Tap tempo</td></tr>
+          <tr><td>B</td><td>Auto-bounce</td></tr>
+          <tr><td>1 – 5</td><td>Slider range: whole, 4 s, 2 s, 1 s, ½ s</td></tr>
+          <tr><td>Ctrl+Z / Ctrl+Y</td><td>Undo / Redo</td></tr>
+          <tr><td>Ctrl+S</td><td>Save project</td></tr>
+          <tr><td>Ctrl+E</td><td>Export video</td></tr>
+        </table>
+        <p class="dim" id="verText"></p>
+      </div>
+    </div>
+    <div class="row right"><button id="bHelpClose" class="accent">Got it</button></div>
+  </div>
+</div>
+
+<!-- rename prompt -->
+<div id="dlgName" class="overlay hidden">
+  <div class="card small">
+    <h2>Rename take</h2>
+    <input type="text" id="nameInput" class="wideInput">
+    <div class="row right"><button id="bNameCancel">Cancel</button><button id="bNameOk" class="accent">OK</button></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="curve.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

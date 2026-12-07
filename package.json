@@ -1,0 +1,45 @@
+{
+  "name": "nicemoves",
+  "productName": "NiceMoves",
+  "version": "1.0.0",
+  "description": "Make animals dance: jog a video clip to the beat of a song and export it in full HD.",
+  "main": "src/main.js",
+  "author": "Ireground",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.ireground.nicemoves",
+    "productName": "NiceMoves",
+    "files": ["src/**/*", "package.json"],
+    "asarUnpack": ["node_modules/ffmpeg-static/**"],
+    "directories": { "output": "dist" },
+    "fileAssociations": [
+      { "ext": "nicemoves", "name": "NiceMoves project", "description": "NiceMoves project", "role": "Editor" }
+    ],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NiceMoves",
+      "artifactName": "NiceMoves_${version}_x64-setup.exe",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    }
+  }
+}

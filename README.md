@@ -1,0 +1,31 @@
+# NiceMoves
+
+Make animals dance. Load a short video clip and a song, then jog the clip back and forth on a big slider (or a MIDI fader) in time with the music. NiceMoves records your moves as a curve and renders a full **1920×1080** video at the clip's own frame rate, ready to drop into Premiere.
+
+## Install
+Go to **Releases** (right side of this page), download `NiceMoves_…_x64-setup.exe`, and run it.
+Windows may say "Windows protected your PC" because the app isn't signed: click **More info → Run anyway**.
+
+## How it works
+1. Drop a clip (action-cam / camcorder MP4 etc.) and a song on the window.
+2. Choose how much of the clip the slider covers (**Slider covers**, or drag the gold box on the clip strip). A small range gives fine control.
+3. Arm **●**, press **Play** (Space) and drag the slider to the beat. The song always plays normally; only the video follows your hand. Let go and the animal freezes.
+4. **Smoothing** turns jerky jumps into glides. It's applied to the saved curve, so you can change it after recording.
+5. Fix a part by recording over it (put the playhead there, or use a loop). Only the part you touch is replaced. **Latch** keeps writing until you stop; **Touch** writes only while you hold the slider.
+6. **⇄ Auto-bounce** generates the classic forward/back dance on the beat between two positions (A and B). Record over it wherever you want something different.
+7. **Export video…** renders from the original file (not a screen recording):
+   - **Sharp**: nearest real frame. **Blend**: mixes neighbouring frames on slow moves.
+   - **Optical flow 2× / 3×**: makes new in-between frames from the motion (like a slow-mo clip) before picking frames. Smoothest; slower.
+   - Video only by default (sync the song in Premiere). The file name says where in the song it starts if you export a loop region.
+
+Projects are saved as `.nicemoves` files (moves, takes, BPM, slider range). The clip and song are referenced, not copied.
+
+## MIDI
+🎛 MIDI → **Learn**, then move a fader. Faders that send pitch bend (Mackie-style) give 14-bit resolution. Endless encoders / DJ jog wheels work in **Endless encoder** mode. Play/Stop and Record can be mapped to buttons.
+
+## Shortcuts
+Space play/stop · R arm · L loop · Home start · ←/→ one frame · T tap tempo · B auto-bounce · 1–5 slider range · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+E export.
+Timeline: wheel scrolls, Ctrl+wheel zooms, drag on the ruler to set the loop (snaps to beats; hold Alt for free), ✎ Draw / ⌫ Erase in the curve lane.
+
+## How it's built
+Electron app (`src/`). `src/engine.js` drives the bundled ffmpeg (via `ffmpeg-static`): it decodes preview frames, then for export decodes the used part of the clip to 1080p raw frames (optionally motion-interpolated with `minterpolate`), builds each output frame from the move curve and pipes it to x264 / ProRes. GitHub Actions builds the installer on every push to `main`.
