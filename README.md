@@ -13,6 +13,7 @@ Windows may say "Windows protected your PC" because the app isn't signed: click 
 4. **Smoothing** turns jerky jumps into glides. It's applied to the saved curve, so you can change it after recording.
 5. Fix a part by recording over it (put the playhead there, or use a loop). Only the part you touch is replaced. **Latch** keeps writing until you stop; **Touch** writes only while you hold the slider.
 6. **In / Out** (I and O keys) mark two frames on the clip. **⇄ Auto-bounce** opens as a side panel and generates the classic forward/back dance on the beat between In and Out. Changes show up live; press Space (or ▶ Preview) to watch it, then **Keep it** or **Cancel**.
+   **🔒 Keep within In/Out** (K) stops every move from going before In or after Out: while recording, in playback, in Auto-bounce and in the export.
 7. **⤢ Big editor** (F) makes the curve lane take most of the window. **Height: Slider range** zooms it to the part of the clip you're using; Shift + wheel zooms up/down freely. Frame lines appear when zoomed in far enough.
 8. **Export video…** renders from the original file (not a screen recording):
    - **Sharp**: nearest real frame. **Blend**: mixes neighbouring frames on slow moves.

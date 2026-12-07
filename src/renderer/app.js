@@ -32,6 +32,7 @@ const S = {
   loop: { on: false, a: 0, b: 0 },
   mirror: false,
   inOut: { in: null, out: null }, // marks on the clip, seconds
+  lock: false,    // keep every move between In and Out
   yView: null,    // custom up/down zoom of the curve lane {a, b}
   playhead: 0,
   playing: false,
@@ -102,6 +103,12 @@ function getCurve() {
   return curveCache.arr;
 }
 // what the height of the curve lane shows (clip seconds)
+// the part of the clip moves are allowed in (In..Out when locked, else the whole clip)
+function lockSpan() {
+  if (!S.lock || S.inOut.in == null || S.inOut.out == null || !S.clip) return null;
+  return { a: Math.min(S.inOut.in, S.inOut.out), b: Math.max(S.inOut.in, S.inOut.out) };
+}
+function lim(v) { const L = lockSpan(); return L ? clamp(v, L.a, L.b) : v; }
 function yRange() {
   if (!S.clip) return { a: 0, b: 1 };
   if (S.yView) return S.yView;
@@ -229,7 +236,7 @@ function seek(t) {
 }
 function syncJogToCurve() {
   const c = getCurve();
-  if (c) { S.jogTarget = S.liveVal = C.sample(c, S.playhead); }
+  if (c) { S.jogTarget = S.liveVal = lim(C.sample(c, S.playhead)); }
 }
 function updateTransportUI() {
   $('bPlay').textContent = S.playing ? '■' : '▶';
@@ -310,7 +317,7 @@ async function loadClip(p) {
     const fps = r.info.fpsRational.num / r.info.fpsRational.den;
     S.clip = { path: p, info: r.info, frames: r.frames, fps, dur: Math.max(1 / fps, (r.frames - 1) / fps), bitmaps, aspect: bitmaps[0].width / bitmaps[0].height };
     const keepRange = S.range.b > S.range.a && S.range.b <= S.clip.dur + 1e-6 && S._keepRange;
-    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; }
+    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; S.lock = false; }
     S.yView = null;
     S._keepRange = false;
     S.jogTarget = S.liveVal = clamp(S.jogTarget, 0, S.clip.dur);
@@ -441,6 +448,13 @@ function drawJog() {
     const big = f % Math.round(fps) === 0;
     g.fillRect(Math.round(x), h - (big ? 18 : 10) * d, d, (big ? 18 : 10) * d);
   }
+  // greyed out where moves aren't allowed
+  const L = lockSpan();
+  if (L) {
+    g.fillStyle = 'rgba(5,9,13,.78)';
+    const la = clamp(xOf(L.a), pad, w - pad), lb = clamp(xOf(L.b), pad, w - pad);
+    g.fillRect(0, 0, la, h); g.fillRect(lb, 0, w - lb, h);
+  }
   // track groove
   g.fillStyle = COL.badge; g.fillRect(pad, h / 2 - 3 * d, tw, 6 * d);
   // target ghost
@@ -464,7 +478,7 @@ function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcT
 function jogFromEvent(e) {
   const cv = $('jogCanvas'), r = cv.getBoundingClientRect();
   const pos = clamp((e.clientX - r.left - JOG_PAD) / (r.width - 2 * JOG_PAD), 0, 1);
-  S.jogTarget = S.range.a + pos * (S.range.b - S.range.a);
+  S.jogTarget = lim(S.range.a + pos * (S.range.b - S.range.a));
   onJogInput();
 }
 (() => {
@@ -497,6 +511,13 @@ function drawClipBar() {
   const xOf = v => v / c.dur * w;
   const xa = xOf(S.range.a), xb = xOf(S.range.b);
   g.fillStyle = 'rgba(5,9,13,.68)'; g.fillRect(0, 0, xa, h); g.fillRect(xb, 0, w - xb, h);
+  const LS = lockSpan();
+  if (LS) {
+    g.fillStyle = 'rgba(5,9,13,.45)'; g.fillRect(0, 0, xOf(LS.a), h); g.fillRect(xOf(LS.b), 0, w - xOf(LS.b), h);
+    g.save(); g.strokeStyle = 'rgba(239,106,94,.6)'; g.lineWidth = d;
+    const hatch = (x0, x1) => { g.save(); g.beginPath(); g.rect(x0, 0, x1 - x0, h); g.clip(); for (let x = x0 - h; x < x1; x += 7 * d) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + h, 0); g.stroke(); } g.restore(); };
+    hatch(0, xOf(LS.a)); hatch(xOf(LS.b), w); g.restore();
+  }
   g.strokeStyle = COL.gold; g.lineWidth = 2 * d; g.strokeRect(xa + d, d, Math.max(2 * d, xb - xa - 2 * d), h - 2 * d);
   g.fillStyle = COL.gold; g.fillRect(xa, 0, 4 * d, h); g.fillRect(xb - 4 * d, 0, 4 * d, h);
   const mark = (v, col, left) => {
@@ -635,6 +656,8 @@ function drawTimeline(t) {
     // In / Out marks
     const markLine = (v, col) => { if (v == null) return; g.fillStyle = col; for (let x = 0; x < w; x += 10 * d) g.fillRect(x, Math.round(Y(v)), 5 * d, d); };
     markLine(S.inOut.in, '#7ddc8a'); markLine(S.inOut.out, COL.rec);
+    const LK = lockSpan();
+    if (LK) { g.fillStyle = 'rgba(5,9,13,.45)'; g.fillRect(0, Y(yr.b) - 2 * d, w, Y(LK.b) - Y(yr.b) + 2 * d); g.fillRect(0, Y(LK.a), w, Y(yr.a) - Y(LK.a) + 8 * d); }
     const curve = getCurve();
     if (curve) {
       g.strokeStyle = COL.blue; g.lineWidth = 1.6 * d; g.beginPath();
@@ -693,7 +716,7 @@ function drawTimeline(t) {
   const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height }; };
   const tAt = x => S.view.t0 + x / S.view.pps;
   const snapBeat = t => { const beat = 60 / S.bpm; return S.beatOffset + Math.round((t - S.beatOffset) / beat) * beat; };
-  const vAt = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return clamp(yr.a + (cTop + cH - 6 - y) / (cH - 12) * (yr.b - yr.a), 0, S.clip.dur); };
+  const vAt = (y, h) => { const cTop = RULER + WAVE, cH = h - cTop, yr = yRange(); return lim(clamp(yr.a + (cTop + cH - 6 - y) / (cH - 12) * (yr.b - yr.a), 0, S.clip.dur)); };
 
   cv.addEventListener('pointerdown', e => {
     const p = pos(e); cv.setPointerCapture(e.pointerId);
@@ -786,12 +809,12 @@ function tick(now) {
   S.liveVal = tau > 0 ? S.liveVal + (S.jogTarget - S.liveVal) * (1 - Math.exp(-dt / tau)) : S.jogTarget;
   const curve = getCurve();
   if (S.playing && curve && !rec.cur && !touching()) {
-    S.display = C.sample(curve, t);
+    S.display = lim(C.sample(curve, t));
     S.jogTarget = S.liveVal = S.display;
   } else {
     S.display = S.liveVal;
   }
-  if (S.clip) S.display = clamp(S.display, 0, S.clip.dur);
+  if (S.clip) S.display = lim(clamp(S.display, 0, S.clip.dur));
 
   // keep the playhead in view while playing
   if (S.playing) {
@@ -809,6 +832,7 @@ function tick(now) {
 // ---------------------------------------------------------------- In / Out marks, big editor
 function snapFrame(v) { return S.clip ? clamp(Math.round(v * S.clip.fps) / S.clip.fps, 0, S.clip.dur) : v; }
 function refreshInOut() {
+  $('bLock').classList.toggle('on', S.lock);
   const f = v => v == null ? '—' : `${v.toFixed(3)} s (frame ${Math.round(v * S.clip.fps) + 1})`;
   $('inOutInfo').textContent = S.clip && (S.inOut.in != null || S.inOut.out != null) ? `In ${f(S.inOut.in)} · Out ${f(S.inOut.out)}` : '';
 }
@@ -824,7 +848,13 @@ function markOut() {
 }
 $('bMarkIn').onclick = e => { e.target.blur(); markIn(); };
 $('bMarkOut').onclick = e => { e.target.blur(); markOut(); };
-$('bClearInOut').onclick = e => { e.target.blur(); S.inOut = { in: null, out: null }; setDirty(); refreshInOut(); };
+$('bClearInOut').onclick = e => { e.target.blur(); S.inOut = { in: null, out: null }; S.lock = false; setDirty(); refreshInOut(); };
+function toggleLock() {
+  if (!S.lock && (S.inOut.in == null || S.inOut.out == null)) return toast('Mark an In and an Out first (I and O)');
+  S.lock = !S.lock; setDirty(); refreshInOut();
+  if (S.lock) { S.jogTarget = S.liveVal = lim(S.jogTarget); toast('Moves stay between In and Out (also in playback and export)'); }
+}
+$('bLock').onclick = e => { e.target.blur(); toggleLock(); };
 $('bLoopFromRange').onclick = e => {
   e.target.blur();
   if (!S.clip) return;
@@ -856,7 +886,7 @@ function resetEverything() {
   pushUndo();
   S.takes = [{ name: 'Take 1', keys: [] }]; S.active = 0;
   S.loop = { on: false, a: 0, b: 0 };
-  S.inOut = { in: null, out: null };
+  S.inOut = { in: null, out: null }; S.lock = false;
   if (S.clip) S.range = { a: 0, b: S.clip.dur };
   S.yView = null;
   S.playhead = 0; S.jogTarget = S.liveVal = 0;
@@ -997,9 +1027,9 @@ function onMidi(ev) {
     const { a, b } = S.range;
     if (m.jogMode === 'rel' && d.type === 'cc') {
       const delta = d2 < 64 ? d2 : d2 - 128;
-      S.jogTarget = clamp(S.jogTarget + delta * m.sens * (b - a) / 200, a, b);
+      S.jogTarget = lim(clamp(S.jogTarget + delta * m.sens * (b - a) / 200, a, b));
     } else {
-      S.jogTarget = a + value * (b - a);
+      S.jogTarget = lim(a + value * (b - a));
     }
     input.lastMidi = performance.now();
     onJogInput();
@@ -1034,7 +1064,7 @@ function bounceWhere() {
 }
 function applyBouncePreview() {
   if (!bounceOpen() || !S.clip) return;
-  const Apos = clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur), Bpos = clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur);
+  const Apos = lim(clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur)), Bpos = lim(clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur));
   const w = bounceWhere();
   if (!w) { setKeys(bounceBase.keys); return toast('Make a loop region first (drag on the ruler), or pick another "Apply to"'); }
   const keys = C.bounce({ t0: w.t0, t1: w.t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start });
@@ -1109,7 +1139,7 @@ function exportPlan() {
   const times = new Array(n);
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < n; i++) {
-    const v = curve ? C.sample(curve, t0 + i * fr.den / fr.num) : S.jogTarget;
+    const v = lim(curve ? C.sample(curve, t0 + i * fr.den / fr.num) : S.jogTarget);
     times[i] = v; if (v < mn) mn = v; if (v > mx) mx = v;
   }
   const k = settings.export.frames === 'flow3' ? 3 : settings.export.frames === 'flow2' ? 2 : 1;
@@ -1183,7 +1213,7 @@ function projectData() {
     app: 'NiceMoves', version: 1,
     clipPath: S.clip ? S.clip.path : null, songPath: S.song ? S.song.path : null,
     bpm: S.bpm, beatOffset: S.beatOffset, beatsPerBar: S.beatsPerBar,
-    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut,
+    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut, lock: S.lock,
     active: S.active,
     takes: S.takes.map(t => ({ name: t.name, keys: t.keys.map(k => [r4(k[0]), r4(k[1])]) }))
   };
@@ -1228,7 +1258,7 @@ async function openProject(p) {
   S.takes = (d.takes && d.takes.length ? d.takes : [{ name: 'Take 1', keys: [] }]).map(t => ({ name: t.name, keys: t.keys || [] }));
   S.active = clamp(d.active || 0, 0, S.takes.length - 1);
   S.bpm = d.bpm || 128; S.beatOffset = d.beatOffset || 0; S.beatsPerBar = d.beatsPerBar || 4;
-  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.yView = null;
+  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.lock = !!d.lock; S.yView = null;
   S.undo = []; S.redo = []; S.playhead = 0;
   const range = d.range;
   const clip = await locate(d.clipPath, 'video');
@@ -1293,11 +1323,12 @@ window.addEventListener('keydown', e => {
   else if (k === 'i') markIn();
   else if (k === 'o') markOut();
   else if (k === 'f') toggleBig();
+  else if (k === 'k') toggleLock();
   else if (e.key === 'Home') { e.preventDefault(); seek(S.loop.on ? S.loop.a : 0); S.view.t0 = 0; }
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.clip) {
     e.preventDefault();
     const step = (e.key === 'ArrowLeft' ? -1 : 1) / S.clip.fps;
-    S.jogTarget = S.liveVal = clamp(Math.round((S.jogTarget + step) * S.clip.fps) / S.clip.fps, 0, S.clip.dur);
+    S.jogTarget = S.liveVal = lim(clamp(Math.round((S.jogTarget + step) * S.clip.fps) / S.clip.fps, 0, S.clip.dur));
     onJogInput();
   }
   else if (/^[1-5]$/.test(e.key)) rangePreset(['all', '4', '2', '1', '0.5'][+e.key - 1]);
