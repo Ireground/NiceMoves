@@ -198,6 +198,11 @@
         <div class="row" style="margin-top:6px"><span class="seg" id="bnOrderSel"><button data-v="seq">In order</button><button data-v="random">Random</button></span>
         <label class="check"><input type="checkbox" id="bnBack"> Going back too</label>
         <button id="bnShuffle" title="New random order">🎲 Reshuffle</button></div></div>
+      <label>Drift</label>
+      <div><div class="row"><label class="check" title="Makes the dance less robotic"><input type="checkbox" id="bnDrift"> On</label>
+        <span class="dim">3</span><input type="range" id="bnDriftMax" class="gold" min="3" max="20" step="1" aria-label="Drift in frames"><span class="dim">20</span>
+        <span id="bnDriftVal"></span><button id="bnDriftDice" title="Same amount, new random misses">🎲 Reshuffle</button></div>
+        <div class="hint" id="bnDriftHint" style="margin-top:4px"></div></div>
       <label>Apply to</label>
       <div class="seg" id="bnWhere"><button data-v="loop">Loop region</button><button data-v="fromPlayhead">Playhead → end</button><button data-v="song">Whole song</button></div>
     </div>

@@ -125,6 +125,10 @@ body.big #jogCanvas { height: 46px; }
 body.big .timeline { flex: 1; height: auto; min-height: 0; }
 body.big #bBig { background: rgba(242,193,78,.18); }
 
+#bnDriftMax { accent-color: var(--gold); flex: 1; width: auto; min-width: 90px; }
+#bnDriftVal { color: var(--gold); min-width: 62px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#bnDriftMax:disabled, #bnDriftDice:disabled { opacity: .4; }
+#bnDriftDice { white-space: nowrap; }
 .stopBtn { color: var(--gold); }
 .stopOpts { display: inline-flex; align-items: center; gap: 6px; }
 .stopOpts .seg button { padding: 2px 8px; }

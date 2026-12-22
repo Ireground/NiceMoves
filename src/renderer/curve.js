@@ -97,7 +97,8 @@
     const k0 = Math.floor((o.t0 - o.offset) / step + 1e-9);
     let s = o.offset + k0 * step;
     const startB = o.startWith === 'B';
-    const pt = o.points || (j => ((((k0 + j) % 2) + 2) % 2 === 0) !== startB ? o.A : o.B);
+    let pt = o.points || (j => ((((k0 + j) % 2) + 2) % 2 === 0) !== startB ? o.A : o.B);
+    if (o.drift) { const seq = drift(pt, Math.ceil((o.t1 - s) / step) + 2, o.drift); pt = j => seq[Math.min(j, seq.length - 1)]; }
     if (o.shape === 'snap') keys.push([o.t0, s < o.t0 - 1e-9 ? pt(1) : pt(0)]);
     const dt = 0.01;
     for (let j = 0; s < o.t1; j++, s += step) {
@@ -119,6 +120,31 @@
   function rng(seed) {
     let x = (seed >>> 0) || 1;
     return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+  }
+
+  // How far a drift of "max" frames reaches: a bit less before the mark, a bit more after it (10 = 4 before, 6 after).
+  function driftSpread(max) { const before = Math.round(max * 0.37); return { before, after: max - before }; }
+
+  // Makes a dance less robotic. The first pass lands exactly on every mark; after that each landing misses by a
+  // random number of whole frames. d = { max (frames), fps, dur (clip length), marks (all positions), exact (moves in the first pass), seed }
+  function drift(pt, count, d) {
+    const r = rng(d.seed), sp = driftSpread(d.max), last = new Map(), out = [];
+    const marks = [...new Set(d.marks)].sort((a, b) => a - b);
+    for (let j = 0; j < count; j++) {
+      const p = pt(j), u = r(), u2 = r();
+      if (j < d.exact) { out.push(p); continue; }
+      // never drift so far that two neighbouring marks swap places, or past the ends of the clip
+      const below = marks.filter(m => m < p - 1e-6).pop(), above = marks.find(m => m > p + 1e-6);
+      const room = gap => Math.floor(gap * d.fps * 0.45 + 1e-6);
+      const lo = Math.min(sp.before, below == null ? Infinity : room(p - below), Math.floor(p * d.fps + 1e-3));
+      const hi = Math.min(sp.after, above == null ? Infinity : room(above - p), Math.floor((d.dur - p) * d.fps + 1e-3));
+      const opts = [];
+      for (let k = -lo; k <= hi; k++) if (k !== 0 && k !== last.get(p)) opts.push(k); // always a real change from last time
+      const k = opts.length ? opts[Math.min(opts.length - 1, Math.floor(u * opts.length))] : (u2 < 0.5 && lo > 0 ? -lo : hi > 0 ? hi : 0);
+      last.set(p, k);
+      out.push(p + k / d.fps);
+    }
+    return out;
   }
 
   // The positions a dance with stops visits: low, high, low, high...
@@ -151,7 +177,7 @@
     return seq;
   }
 
-  const api = { RATE, findIdx, holdAt, replaceRange, eraseRange, smooth, sample, bounce, stopSequence, rng };
+  const api = { RATE, findIdx, holdAt, replaceRange, eraseRange, smooth, sample, bounce, stopSequence, drift, driftSpread, rng };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Curve = api;
 })(typeof self !== 'undefined' ? self : this);

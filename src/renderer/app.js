@@ -16,6 +16,7 @@ const settings = Object.assign({
   midi: { jog: null, play: null, rec: null, jogMode: 'abs', sens: 1 }
 }, safeJSON(localStorage.getItem(SETTINGS_KEY)) || {});
 function safeJSON(s) { try { return JSON.parse(s); } catch (_) { return null; } }
+settings.bounce.drift = Object.assign({ on: true, max: 10, seed: 1 }, settings.bounce.drift);
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {} }
 
 // ---------------------------------------------------------------- state
@@ -35,6 +36,7 @@ const S = {
   lock: false,    // keep every move between In and Out
   stops: [],      // extra stops between In and Out (clip seconds)
   stopOrder: 'seq', stopsBack: false, bounceSeed: 1,
+  spill: null,    // how far drifting bounces may go past In/Out when locked, seconds {a, b}
   yView: null,    // custom up/down zoom of the curve lane {a, b}
   playhead: 0,
   playing: false,
@@ -85,9 +87,9 @@ function setDirty(d = true) {
 }
 
 // ---------------------------------------------------------------- undo
-function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active, inOut: { ...S.inOut }, stops: S.stops.slice() }; }
+function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active, inOut: { ...S.inOut }, stops: S.stops.slice(), spill: S.spill }; }
 function pushUndo() { S.undo.push(snapshot()); if (S.undo.length > 80) S.undo.shift(); S.redo = []; }
-function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); if (snap.inOut) { S.inOut = { ...snap.inOut }; } if (snap.stops) S.stops = snap.stops.slice(); resetReach(); refreshInOut(); refreshTakes(); setDirty(); syncJogToCurve(); }
+function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); S.spill = snap.spill || null; if (snap.inOut) { S.inOut = { ...snap.inOut }; } if (snap.stops) S.stops = snap.stops.slice(); resetReach(); refreshInOut(); refreshTakes(); setDirty(); syncJogToCurve(); }
 function undo() { if (!S.undo.length) return toast('Nothing to undo'); S.redo.push(snapshot()); restore(S.undo.pop()); }
 function redo() { if (!S.redo.length) return toast('Nothing to redo'); S.undo.push(snapshot()); restore(S.redo.pop()); }
 
@@ -111,6 +113,8 @@ function lockSpan() {
   return { a: Math.min(S.inOut.in, S.inOut.out), b: Math.max(S.inOut.in, S.inOut.out) };
 }
 function lim(v) { const L = lockSpan(); return L ? clamp(v, L.a, L.b) : v; }
+// Same limit for recorded moves (playback and export), with room for the drift of an Auto-bounce.
+function limPlay(v) { const L = lockSpan(); return L ? clamp(v, L.a - (S.spill ? S.spill.a : 0), L.b + (S.spill ? S.spill.b : 0)) : v; }
 function activeStops() {
   const L = lockSpan(); if (!L) return [];
   return S.stops.filter(v => v > L.a + 1e-6 && v < L.b - 1e-6).sort((a, b) => a - b);
@@ -276,7 +280,7 @@ function seek(t) {
 }
 function syncJogToCurve() {
   const c = getCurve();
-  if (c) { S.jogTarget = S.liveVal = lim(C.sample(c, S.playhead)); }
+  if (c) { S.jogTarget = S.liveVal = limPlay(C.sample(c, S.playhead)); }
 }
 function updateTransportUI() {
   $('bPlay').textContent = S.playing ? '■' : '▶';
@@ -357,7 +361,7 @@ async function loadClip(p) {
     const fps = r.info.fpsRational.num / r.info.fpsRational.den;
     S.clip = { path: p, info: r.info, frames: r.frames, fps, dur: Math.max(1 / fps, (r.frames - 1) / fps), bitmaps, aspect: bitmaps[0].width / bitmaps[0].height };
     const keepRange = S.range.b > S.range.a && S.range.b <= S.clip.dur + 1e-6 && S._keepRange;
-    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; S.lock = false; S.stops = []; }
+    if (!keepRange) { S.range = { a: 0, b: S.clip.dur }; S.inOut = { in: null, out: null }; S.lock = false; S.stops = []; S.spill = null; }
     S.yView = null;
     S._keepRange = false;
     S.jogTarget = S.liveVal = clamp(S.jogTarget, 0, S.clip.dur);
@@ -575,6 +579,11 @@ function drawClipBar() {
     g.beginPath(); g.moveTo(mx, 0); g.lineTo(mx + (left ? 9 : -9) * d, 0); g.lineTo(mx, 9 * d); g.closePath(); g.fill();
     g.beginPath(); g.moveTo(mx, h); g.lineTo(mx + (left ? 9 : -9) * d, h); g.lineTo(mx, h - 9 * d); g.closePath(); g.fill();
   };
+  if (bounceOpen() && settings.bounce.drift.on) { // glow around each mark: where the drift can land
+    const sp = C.driftSpread(settings.bounce.drift.max), zone = (v, col) => { const z0 = xOf(Math.max(0, v - sp.before / c.fps)), z1 = xOf(Math.min(c.dur, v + sp.after / c.fps)); g.fillStyle = col; g.fillRect(z0, 0, Math.max(d, z1 - z0), h); };
+    zone(parseFloat($('bnA').value) || 0, 'rgba(125,220,138,.4)'); zone(parseFloat($('bnB').value) || 0, 'rgba(239,106,94,.4)');
+    if ($('bnStops').checked) for (const sv of S.stops) zone(sv, 'rgba(242,193,78,.4)');
+  }
   mark(S.inOut.in, '#7ddc8a', true); mark(S.inOut.out, COL.rec, false);
   for (const sv of S.stops) { const sx = xOf(sv); g.fillStyle = COL.gold; g.fillRect(sx - d, 0, 2 * d, h); g.beginPath(); g.moveTo(sx - 6 * d, 0); g.lineTo(sx + 6 * d, 0); g.lineTo(sx, 8 * d); g.closePath(); g.fill(); g.beginPath(); g.moveTo(sx - 6 * d, h); g.lineTo(sx + 6 * d, h); g.lineTo(sx, h - 8 * d); g.closePath(); g.fill(); }
   const x = xOf(S.display);
@@ -920,12 +929,12 @@ function tick(now) {
   S.liveVal = tau > 0 ? S.liveVal + (S.jogTarget - S.liveVal) * (1 - Math.exp(-dt / tau)) : S.jogTarget;
   const curve = getCurve();
   if (S.playing && curve && !rec.cur && !touching()) {
-    S.display = lim(C.sample(curve, t));
+    S.display = limPlay(C.sample(curve, t));
     S.jogTarget = S.liveVal = S.display;
   } else {
     S.display = S.liveVal;
   }
-  if (S.clip) S.display = lim(clamp(S.display, 0, S.clip.dur));
+  if (S.clip) S.display = limPlay(clamp(S.display, 0, S.clip.dur));
 
   // keep the playhead in view while playing
   if (S.playing) {
@@ -966,7 +975,7 @@ function markOut() {
 }
 $('bMarkIn').onclick = e => { e.target.blur(); markIn(); };
 $('bMarkOut').onclick = e => { e.target.blur(); markOut(); };
-$('bClearInOut').onclick = e => { e.target.blur(); pushUndo(); S.inOut = { in: null, out: null }; S.stops = []; S.lock = false; resetReach(); setDirty(); refreshInOut(); };
+$('bClearInOut').onclick = e => { e.target.blur(); pushUndo(); S.inOut = { in: null, out: null }; S.stops = []; S.lock = false; S.spill = null; resetReach(); setDirty(); refreshInOut(); };
 // which In/Out/stop marker is at clip time t (within tol)
 function markHit(t, tol) {
   let best = null, bd = tol;
@@ -1028,7 +1037,7 @@ function resetEverything() {
   pushUndo();
   S.takes = [{ name: 'Take 1', keys: [] }]; S.active = 0;
   S.loop = { on: false, a: 0, b: 0 };
-  S.inOut = { in: null, out: null }; S.lock = false; S.stops = []; resetReach();
+  S.inOut = { in: null, out: null }; S.lock = false; S.stops = []; S.spill = null; resetReach();
   if (S.clip) S.range = { a: 0, b: S.clip.dur };
   S.yView = null;
   S.playhead = 0; S.jogTarget = S.liveVal = 0;
@@ -1217,6 +1226,15 @@ function applyBouncePreview() {
     const seq = C.stopSequence({ A: Apos, B: Bpos, stops: S.stops, back: S.stopsBack, random: S.stopOrder === 'random', seed: S.bounceSeed, count, startWith: settings.bounce.start });
     o.points = j => seq[Math.min(j, seq.length - 1)];
   }
+  const dr = settings.bounce.drift;
+  S.spill = bounceBase.spill;
+  if (dr.on) {
+    const inner = useStops ? S.stops.filter(v => v > lo + 1e-6 && v < hi - 1e-6) : [];
+    // first pass = up and back once for every stop and for Out
+    o.drift = { max: dr.max, seed: dr.seed, fps: S.clip.fps, dur: S.clip.dur, marks: [lo, hi, ...inner], exact: 2 * (inner.length + 1) };
+    const sp = C.driftSpread(dr.max), old = S.spill || { a: 0, b: 0 };
+    S.spill = { a: Math.max(old.a, sp.before / S.clip.fps), b: Math.max(old.b, sp.after / S.clip.fps) };
+  }
   const keys = C.bounce(o);
   setKeys(keys.length ? C.replaceRange(bounceBase.keys, w.t0, w.t1, keys) : bounceBase.keys);
 }
@@ -1229,7 +1247,7 @@ function openBounce() {
   $('bnA').value = a.toFixed(3); $('bnB').value = b.toFixed(3);
   if (settings.bounce.where === 'loop' && !(S.loop.b > S.loop.a)) { settings.bounce.where = 'fromPlayhead'; setBnWhere('fromPlayhead'); }
   pushUndo();
-  bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead };
+  bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead, spill: S.spill };
   $('bnStopsRow').classList.toggle('hidden', !S.stops.length);
   $('bnStopsLabel').classList.toggle('hidden', !S.stops.length);
   $('bnStops').checked = S.stops.length > 0;
@@ -1241,6 +1259,7 @@ function closeBounce(keep) {
   if (S.playing) stop();
   if (!keep) {
     if (S.active === bounceBase.take) setKeys(bounceBase.keys);
+    S.spill = bounceBase.spill;
     S.undo.pop();
   } else toast('Kept. Record over any part to change it; Ctrl+Z undoes the bounce.');
   hide('dlgBounce');
@@ -1263,6 +1282,18 @@ $('bnStops').onchange = () => applyBouncePreview();
 segInit('bnOrderSel', S.stopOrder, v => { S.stopOrder = v; afterStopsChange(); });
 $('bnBack').onchange = e => { S.stopsBack = e.target.checked; e.target.blur(); afterStopsChange(); };
 $('bnShuffle').onclick = e => { e.target.blur(); S.bounceSeed = (Math.random() * 1e9) | 0 || 1; setDirty(); applyBouncePreview(); };
+function refreshDrift() {
+  const dr = settings.bounce.drift, sp = C.driftSpread(dr.max);
+  $('bnDrift').checked = dr.on; $('bnDriftMax').value = dr.max; $('bnDriftMax').disabled = $('bnDriftDice').disabled = !dr.on;
+  $('bnDriftVal').textContent = `${dr.max} frames`;
+  $('bnDriftHint').textContent = dr.on ? `The first pass lands exactly on every mark. After that, each landing misses by up to ${sp.before} frame${sp.before > 1 ? 's' : ''} before it or ${sp.after} after it.` : 'Every pass lands exactly on the marks.';
+}
+const driftChanged = () => { saveSettings(); refreshDrift(); applyBouncePreview(); };
+$('bnDrift').onchange = e => { settings.bounce.drift.on = e.target.checked; e.target.blur(); driftChanged(); };
+$('bnDriftMax').oninput = e => { settings.bounce.drift.max = +e.target.value; driftChanged(); };
+$('bnDriftMax').onchange = e => e.target.blur();
+$('bnDriftDice').onclick = e => { e.target.blur(); settings.bounce.drift.seed = 1 + Math.floor(Math.random() * 1e9); driftChanged(); };
+refreshDrift();
 $('bBnPlay').onclick = e => { e.target.blur(); previewBounce(); };
 $('bBnCancel').onclick = () => closeBounce(false);
 $('bBnGo').onclick = () => closeBounce(true);
@@ -1296,7 +1327,7 @@ function exportPlan() {
   const times = new Array(n);
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < n; i++) {
-    const v = lim(curve ? C.sample(curve, t0 + i * fr.den / fr.num) : S.jogTarget);
+    const v = limPlay(curve ? C.sample(curve, t0 + i * fr.den / fr.num) : S.jogTarget);
     times[i] = v; if (v < mn) mn = v; if (v > mx) mx = v;
   }
   const k = settings.export.frames === 'flow3' ? 3 : settings.export.frames === 'flow2' ? 2 : 1;
@@ -1370,7 +1401,7 @@ function projectData() {
     app: 'NiceMoves', version: 1,
     clipPath: S.clip ? S.clip.path : null, songPath: S.song ? S.song.path : null,
     bpm: S.bpm, beatOffset: S.beatOffset, beatsPerBar: S.beatsPerBar,
-    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut, lock: S.lock, stops: S.stops, stopOrder: S.stopOrder, stopsBack: S.stopsBack, bounceSeed: S.bounceSeed,
+    smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut, lock: S.lock, stops: S.stops, stopOrder: S.stopOrder, stopsBack: S.stopsBack, bounceSeed: S.bounceSeed, spill: S.spill,
     active: S.active,
     takes: S.takes.map(t => ({ name: t.name, keys: t.keys.map(k => [r4(k[0]), r4(k[1])]) }))
   };
@@ -1415,7 +1446,7 @@ async function openProject(p) {
   S.takes = (d.takes && d.takes.length ? d.takes : [{ name: 'Take 1', keys: [] }]).map(t => ({ name: t.name, keys: t.keys || [] }));
   S.active = clamp(d.active || 0, 0, S.takes.length - 1);
   S.bpm = d.bpm || 128; S.beatOffset = d.beatOffset || 0; S.beatsPerBar = d.beatsPerBar || 4;
-  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.lock = !!d.lock; S.stops = Array.isArray(d.stops) ? d.stops.slice(0, 3) : []; S.stopOrder = d.stopOrder === 'random' ? 'random' : 'seq'; S.stopsBack = !!d.stopsBack; S.bounceSeed = d.bounceSeed || 1; resetReach(); S.yView = null;
+  S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.lock = !!d.lock; S.stops = Array.isArray(d.stops) ? d.stops.slice(0, 3) : []; S.stopOrder = d.stopOrder === 'random' ? 'random' : 'seq'; S.stopsBack = !!d.stopsBack; S.bounceSeed = d.bounceSeed || 1; S.spill = d.spill || null; resetReach(); S.yView = null;
   S.undo = []; S.redo = []; S.playhead = 0;
   const range = d.range;
   const clip = await locate(d.clipPath, 'video');
