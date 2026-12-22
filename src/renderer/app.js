@@ -1069,7 +1069,7 @@ function markOut() {
 }
 $('bMarkIn').onclick = e => { e.target.blur(); markIn(); };
 $('bMarkOut').onclick = e => { e.target.blur(); markOut(); };
-$('bClearInOut').onclick = e => { e.target.blur(); pushUndo(); S.inOut = { in: null, out: null }; S.stops = []; S.lock = false; S.spill = null; resetReach(); setDirty(); refreshInOut(); };
+$('bClearInOut').onclick = e => { e.target.blur(); pushUndo(); S.inOut = { in: null, out: null }; S.stops = []; S.lock = false; S.spill = null; afterStopsChange(); };
 // which In/Out/stop marker is at clip time t (within tol)
 function markHit(t, tol) {
   let best = null, bd = tol;
@@ -1077,7 +1077,15 @@ function markHit(t, tol) {
   for (const which of ['in', 'out']) { const v = S.inOut[which]; if (v != null && Math.abs(v - t) < bd) { bd = Math.abs(v - t); best = { which }; } }
   return best;
 }
-function afterStopsChange() { resetReach(); refreshInOut(); setDirty(); if (bounceOpen()) applyBouncePreview(); }
+function afterStopsChange() { resetReach(); refreshInOut(); setDirty(); if (bounceOpen()) { refreshBounceStops(); applyBouncePreview(); } }
+// The Stops part of the Auto-bounce panel. The first stop you add is used right away, also while the panel is open.
+let bounceHadStops = false;
+function refreshBounceStops(opening = false) {
+  const has = S.stops.length > 0;
+  $('bnStopsRow').classList.toggle('hidden', !has); $('bnStopsLabel').classList.toggle('hidden', !has);
+  if (opening || has !== bounceHadStops) $('bnStops').checked = has;
+  bounceHadStops = has;
+}
 function toggleStop() {
   if (!S.clip) return;
   const v = snapFrame(S.display), tol = 0.5 / S.clip.fps;
@@ -1365,9 +1373,7 @@ function openBounce() {
   pushUndo();
   bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead, spill: S.spill, dance: activeTake().dance || null };
   S.armed = false; updateTransportUI();
-  $('bnStopsRow').classList.toggle('hidden', !S.stops.length);
-  $('bnStopsLabel').classList.toggle('hidden', !S.stops.length);
-  $('bnStops').checked = S.stops.length > 0;
+  refreshBounceStops(true);
   show('dlgBounce');
   applyBouncePreview();
 }
