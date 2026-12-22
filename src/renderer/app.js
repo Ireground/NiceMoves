@@ -17,6 +17,7 @@ const settings = Object.assign({
 }, safeJSON(localStorage.getItem(SETTINGS_KEY)) || {});
 function safeJSON(s) { try { return JSON.parse(s); } catch (_) { return null; } }
 settings.bounce.drift = Object.assign({ on: true, max: 10, seed: 1 }, settings.bounce.drift);
+if (!(settings.bounce.len >= 1)) settings.bounce.len = 60; // seconds, used when no song is loaded
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {} }
 
 // ---------------------------------------------------------------- state
@@ -1214,13 +1215,15 @@ let bounceBase = null; // the take as it was before the bounce panel opened
 function bounceWhere() {
   const where = settings.bounce.where;
   if (where === 'loop') return (S.loop.b > S.loop.a) ? { t0: S.loop.a, t1: S.loop.b } : null;
-  if (where === 'fromPlayhead') return { t0: bounceBase.playhead, t1: songDur() };
-  return { t0: 0, t1: songDur() };
+  const t0 = where === 'fromPlayhead' ? bounceBase.playhead : 0;
+  // Without a song there is no natural end (the timeline grows with the moves), so the panel asks for a length.
+  return S.song ? { t0, t1: songDur() } : { t0, t1: t0 + settings.bounce.len, toEnd: true };
 }
 function applyBouncePreview() {
   if (!bounceOpen() || !S.clip) return;
   const Apos = lim(clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur)), Bpos = lim(clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur));
   const w = bounceWhere();
+  $('bnLenRow').classList.toggle('hidden', !w || !w.toEnd); $('bnLenLabel').classList.toggle('hidden', !w || !w.toEnd);
   if (!w) { setKeys(bounceBase.keys); return toast('Make a loop region first (drag on the ruler), or pick another "Apply to"'); }
   const o = { t0: w.t0, t1: w.t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start };
   const lo = Math.min(Apos, Bpos), hi = Math.max(Apos, Bpos);
@@ -1240,7 +1243,8 @@ function applyBouncePreview() {
     S.spill = { a: Math.max(old.a, sp.before / S.clip.fps), b: Math.max(old.b, sp.after / S.clip.fps) };
   }
   const keys = C.bounce(o);
-  setKeys(keys.length ? C.replaceRange(bounceBase.keys, w.t0, w.t1, keys) : bounceBase.keys);
+  const old = w.toEnd ? bounceBase.keys.filter(k => k[0] <= w.t1) : bounceBase.keys; // "to the end": nothing is left after it
+  setKeys(keys.length ? C.replaceRange(old, w.t0, w.t1, keys) : bounceBase.keys);
 }
 function openBounce() {
   if (!S.clip) return toast('Load a video clip first');
@@ -1296,6 +1300,8 @@ const driftChanged = () => { saveSettings(); refreshDrift(); applyBouncePreview(
 $('bnDrift').onchange = e => { settings.bounce.drift.on = e.target.checked; e.target.blur(); driftChanged(); };
 $('bnDriftMax').oninput = e => { settings.bounce.drift.max = +e.target.value; driftChanged(); };
 $('bnDriftMax').onchange = e => e.target.blur();
+$('bnLen').value = settings.bounce.len;
+$('bnLen').onchange = e => { settings.bounce.len = clamp(Math.round(+e.target.value) || 60, 1, 3600); e.target.value = settings.bounce.len; e.target.blur(); saveSettings(); applyBouncePreview(); };
 $('bnDriftDice').onclick = e => { e.target.blur(); settings.bounce.drift.seed = 1 + Math.floor(Math.random() * 1e9); driftChanged(); };
 refreshDrift();
 $('bBnPlay').onclick = e => { e.target.blur(); previewBounce(); };
@@ -1354,6 +1360,7 @@ function exportSummary() {
     `<b>1920 × 1080</b> · <b>${+fps.toFixed(3)} fps</b> (same as the clip) · <b>${fmtTime(p.t1 - p.t0, 2)}</b> long (${p.n} frames)<br>` +
     `Starts at song time <b>${fmtTime(p.t0, 3)}</b>` + (p.t0 > 0 ? ' (place it there in Premiere)' : ' (lines up with the start of the song)') + '<br>' +
     `Temporary disk space while rendering: about ${p.cacheGB < 0.1 ? '0.1' : p.cacheGB.toFixed(1)} GB` +
+    (!S.song && p.t1 - p.t0 > 180 ? '<br><span class="warn">That is a long video. For a shorter one, open Auto-bounce and set its Length, or export a Loop region.</span>' : '') +
     (p.hasMoves ? '' : '<br><span class="warn">This take has no moves yet, so the video will be a still frame.</span>');
 }
 function openExport() {

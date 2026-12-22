@@ -129,6 +129,7 @@ async function exportVideo(opts, { onProgress = () => {}, signal } = {}) {
   const last = Math.max(0, opts.clipFrames - 1);
   const k = opts.smoothFrames === 'flow3' ? 3 : opts.smoothFrames === 'flow2' ? 2 : 1;
   const blend = opts.smoothFrames !== 'none';
+  const prep = k > 1 ? 0.5 : 0.1; // share of the progress bar for the first step
 
   // Source frame position (fractional) for every output frame.
   const pos = new Float64Array(clipTimes.length);
@@ -160,7 +161,7 @@ async function exportVideo(opts, { onProgress = () => {}, signal } = {}) {
     const r1 = await run(['-hide_banner', '-nostats', '-progress', 'pipe:1', '-y', '-i', opts.clipPath, '-an',
       '-fps_mode', 'passthrough', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', cachePath], {
       signal,
-      onLine: l => { const m = /^frame=(\d+)/.exec(l); if (m) onProgress({ stage: null, value: Math.min(1, +m[1] / expect) * 0.5 }); }
+      onLine: l => { const m = /^frame=(\d+)/.exec(l); if (m) onProgress({ stage: null, value: Math.min(1, +m[1] / expect) * prep }); }
     });
     let cacheFrames = 0;
     try { cacheFrames = Math.floor(fs.statSync(cachePath).size / FRAME_BYTES); } catch (_) {}
@@ -176,7 +177,7 @@ async function exportVideo(opts, { onProgress = () => {}, signal } = {}) {
       outArgs.push('-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', '-pix_fmt', 'yuv422p10le');
       if (opts.audio) outArgs.push('-c:a', 'pcm_s16le');
     } else {
-      outArgs.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+      outArgs.push('-c:v', 'libx264', '-preset', 'superfast', '-crf', '14', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
       if (opts.audio) outArgs.push('-c:a', 'aac', '-b:a', '320k');
     }
     outArgs.push('-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-r', `${fps.num}/${fps.den}`);
@@ -203,7 +204,7 @@ async function exportVideo(opts, { onProgress = () => {}, signal } = {}) {
       return f;
     };
     try {
-      const lastC = cacheFrames - 1;
+      const lastC = cacheFrames - 1, tRender = Date.now();
       for (let i = 0; i < pos.length; i++) {
         if (signal && signal.aborted) throw new Error('Cancelled');
         if (encFailed) break;
@@ -225,7 +226,11 @@ async function exportVideo(opts, { onProgress = () => {}, signal } = {}) {
           const done = () => { enc.stdin.off('drain', done); enc.off('close', done); res(); };
           enc.stdin.on('drain', done); enc.on('close', done);
         });
-        if ((i & 7) === 0) onProgress({ stage: i === 0 ? 'Rendering video…' : null, value: 0.5 + 0.5 * i / pos.length });
+        if ((i & 15) === 0) {
+          const s = (Date.now() - tRender) / 1000, left = s * (pos.length - i) / Math.max(1, i);
+          const eta = s < 3 ? '' : left < 60 ? ` · about ${Math.max(1, Math.round(left))} s left` : ` · about ${Math.round(left / 60)} min left`;
+          onProgress({ stage: `Rendering frame ${(i + 1).toLocaleString('en-US')} of ${pos.length.toLocaleString('en-US')}${eta}`, value: prep + (1 - prep) * i / pos.length });
+        }
       }
     } finally {
       fs.closeSync(fd);
