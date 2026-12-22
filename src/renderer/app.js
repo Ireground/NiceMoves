@@ -11,13 +11,13 @@ const SETTINGS_KEY = 'nm.settings';
 const settings = Object.assign({
   smoothingMs: 60, writeMode: 'latch', stopReturn: true, blendPrev: true, click: false,
   speed: 1, lastDir: '', tool: 'draw', yFit: 'clip',
-  export: { range: 'song', frames: 'blend', fit: 'fit', fmt: 'mp4', audio: false },
-  bounce: { every: 1, shape: 'smooth', start: 'A', where: 'loop' },
+  export: { range: 'dance', frames: 'blend', fit: 'fit', fmt: 'mp4', audio: false },
+  bounce: { every: 1, shape: 'smooth', start: 'A', times: 4 },
   midi: { jog: null, play: null, rec: null, jogMode: 'abs', sens: 1 }
 }, safeJSON(localStorage.getItem(SETTINGS_KEY)) || {});
 function safeJSON(s) { try { return JSON.parse(s); } catch (_) { return null; } }
 settings.bounce.drift = Object.assign({ on: true, max: 10, seed: 1 }, settings.bounce.drift);
-if (!(settings.bounce.len >= 1)) settings.bounce.len = 60; // seconds, used when no song is loaded
+if (!(settings.bounce.times >= 1)) settings.bounce.times = 4;
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {} }
 
 // ---------------------------------------------------------------- state
@@ -49,6 +49,11 @@ const S = {
   undo: [], redo: []
 };
 const activeTake = () => S.takes[S.active];
+// The dance = what will be in the video. { a, b: from/to on the timeline, back: short glide back to the first
+// position (s), kind: 'bounce' | 'hand', times: how often it plays }. A bounce already contains its repeats.
+const dance = () => { const t = activeTake(); return t.dance && t.keys.length ? t.dance : null; };
+const danceLen = d => d.kind === 'hand' ? d.times * (d.b - d.a) + (d.times - 1) * d.back : d.b - d.a;
+const secs = v => v < 60 ? `${v.toFixed(1)} s` : fmtTime(v, 1);
 
 // ---------------------------------------------------------------- small UI helpers
 let toastTimer = 0;
@@ -88,18 +93,20 @@ function setDirty(d = true) {
 }
 
 // ---------------------------------------------------------------- undo
-function snapshot() { return { takes: S.takes.map(t => ({ name: t.name, keys: t.keys })), active: S.active, inOut: { ...S.inOut }, stops: S.stops.slice(), spill: S.spill }; }
+const copyTake = t => ({ name: t.name, keys: t.keys, dance: t.dance ? { ...t.dance } : null });
+function snapshot() { return { takes: S.takes.map(copyTake), active: S.active, inOut: { ...S.inOut }, stops: S.stops.slice(), spill: S.spill }; }
 function pushUndo() { S.undo.push(snapshot()); if (S.undo.length > 80) S.undo.shift(); S.redo = []; }
-function restore(snap) { S.takes = snap.takes.map(t => ({ name: t.name, keys: t.keys })); S.active = clamp(snap.active, 0, S.takes.length - 1); S.spill = snap.spill || null; if (snap.inOut) { S.inOut = { ...snap.inOut }; } if (snap.stops) S.stops = snap.stops.slice(); resetReach(); refreshInOut(); refreshTakes(); setDirty(); syncJogToCurve(); }
+function restore(snap) { S.takes = snap.takes.map(copyTake); S.active = clamp(snap.active, 0, S.takes.length - 1); S.spill = snap.spill || null; if (snap.inOut) { S.inOut = { ...snap.inOut }; } if (snap.stops) S.stops = snap.stops.slice(); resetReach(); refreshInOut(); refreshTakes(); setDirty(); syncJogToCurve(); }
 function undo() { if (!S.undo.length) return toast('Nothing to undo'); S.redo.push(snapshot()); restore(S.undo.pop()); }
 function redo() { if (!S.redo.length) return toast('Nothing to redo'); S.undo.push(snapshot()); restore(S.redo.pop()); }
 
 // ---------------------------------------------------------------- curve cache
 let curveCache = { keys: null, ms: -1, dur: -1, arr: null };
 function songDur() {
-  if (S.song) return S.song.dur;
+  const dn = dance();
+  if (S.song) return Math.max(S.song.dur, dn ? dn.b + dn.back : 0, rec.grab ? S.playhead + 5 : 0);
   const k = activeTake().keys;
-  return Math.max(120, k.length ? k[k.length - 1][0] + 10 : 0);
+  return Math.max(120, k.length ? k[k.length - 1][0] + 10 : 0, rec.grab ? S.playhead + 5 : 0);
 }
 function getCurve() {
   const keys = activeTake().keys, dur = songDur();
@@ -166,7 +173,7 @@ function setKeys(keys) {
 }
 
 // ---------------------------------------------------------------- audio clock
-const A = { ctx: null, gain: null, src: null, startCtx: 0, startSong: 0, speed: 1, looping: false, la: 0, lb: 0, playFrom: 0 };
+const A = { ctx: null, gain: null, src: null, startCtx: 0, startSong: 0, speed: 1, looping: false, la: 0, lb: 0, playFrom: 0, span: null };
 function ensureCtx() {
   if (!A.ctx) {
     A.ctx = new AudioContext({ latencyHint: 'interactive' });
@@ -189,8 +196,9 @@ function startAudio(from) {
   const ctx = ensureCtx();
   stopAudioSource();
   A.speed = settings.speed;
-  A.looping = S.loop.on && S.loop.b - S.loop.a > 0.05 && from < S.loop.b;
-  A.la = S.loop.a; A.lb = S.loop.b;
+  const lp = rec.grab ? null : A.span || (S.loop.on ? S.loop : null); // a span = watching the dance over and over
+  A.looping = !!lp && lp.b - lp.a > 0.05 && from < lp.b;
+  if (lp) { A.la = lp.a; A.lb = lp.b; }
   A.startSong = from;
   A.startCtx = ctx.currentTime + 0.03;
   if (S.song) {
@@ -235,14 +243,15 @@ function scheduleClicks() {
 }
 
 // ---------------------------------------------------------------- transport
-function play() {
+function play(span = null) {
   if (!S.clip) return toast('Load a video clip first');
-  let from = S.playhead;
-  if (S.loop.on && (from < S.loop.a || from >= S.loop.b)) from = S.loop.a;
+  A.span = span;
+  let from = span ? span.a : S.playhead;
+  if (!span && !rec.grab && S.loop.on && (from < S.loop.a || from >= S.loop.b)) from = S.loop.a;
   if (from >= songDur() - 0.05) from = 0;
   A.playFrom = from;
   S.playing = true;
-  rec.active = S.armed;
+  rec.active = S.armed && !span;
   rec.segs = []; rec.cur = null; rec.prevT = from;
   resetReach();
   startAudio(from);
@@ -254,15 +263,24 @@ function stop() {
   stopAudioSource();
   S.playing = false;
   finishRecording(t);
-  S.playhead = settings.stopReturn ? A.playFrom : clamp(t, 0, songDur());
-  if (settings.stopReturn) syncJogToCurve();
+  const home = settings.stopReturn || rec.grab || A.span;
+  S.playhead = home ? A.playFrom : clamp(t, 0, songDur());
+  rec.grab = null; A.span = null;
+  if (home) syncJogToCurve();
+  refreshDance();
   updateTransportUI();
 }
 function togglePlay() { S.playing ? stop() : play(); }
+// Watch exactly what will be in the video, over and over.
+function watchDance() {
+  if (S.playing) { const was = A.span; stop(); if (was) return; }
+  const d = dance(); if (!d) return toast('Make a dance first: ● and wiggle the slider, or ⇄ Auto-bounce');
+  play({ a: d.a, b: d.b + d.back });
+}
 function toggleArm() {
   S.armed = !S.armed;
   if (S.playing) {
-    if (S.armed) { rec.active = true; }
+    if (S.armed) { rec.active = !A.span; }
     else { finishRecording(heardTime()); rec.active = false; }
   }
   updateTransportUI();
@@ -272,6 +290,7 @@ function seek(t) {
   if (S.playing) {
     finishRecording(heardTime());
     rec.active = S.armed; rec.prevT = t;
+    if (A.span && (t < A.span.a || t >= A.span.b)) A.span = null;
     A.playFrom = t;
     startAudio(t);
   } else {
@@ -288,10 +307,11 @@ function updateTransportUI() {
   $('bRec').classList.toggle('on', S.armed);
   $('bLoop').classList.toggle('on', S.loop.on);
   $('recBadge').classList.toggle('show', S.armed);
+  $('bWatch').textContent = S.playing && A.span ? '■ Stop' : '▶ Watch it';
 }
 
 // ---------------------------------------------------------------- recording
-const rec = { active: false, cur: null, segs: [], prevT: 0 };
+const rec = { active: false, cur: null, segs: [], prevT: 0, grab: null };
 const input = { pointerDown: false, lastMidi: -1e9 };
 const midiTouching = () => performance.now() - input.lastMidi < 300;
 const touching = () => input.pointerDown || midiTouching();
@@ -314,14 +334,56 @@ function onJogInput() {
   const last = rec.cur.keys[rec.cur.keys.length - 1];
   if (t <= last[0]) last[1] = S.jogTarget; else rec.cur.keys.push([t, S.jogTarget]);
 }
+// ● is on and nothing plays: moving the slider starts everything, letting go ends it.
+const canGrab = () => S.armed && !S.playing && S.clip && !anyDialogOpen() && !bounceOpen();
+function grabStart(how) {
+  rec.grab = { how };
+  play();
+  rec.active = true;
+  engage(A.playFrom);
+  refreshDance();
+}
+function grabEnd(t) {
+  if (!rec.grab || !S.playing) return;
+  if (t != null && rec.cur) rec.cur.t1max = t;
+  stop();
+}
+const GLIDE = 0.25; // seconds back to the first position when a hand-made dance repeats
+function saveGrab() {
+  const s = rec.segs[0]; rec.segs = [];
+  if (!s) return;
+  if (s.t1max != null) s.t1 = Math.min(s.t1, s.t1max);
+  if (s.t1 - s.t0 < 0.2 || s.keys.length < 3) return toast('That was too short to keep. Hold the slider and keep moving.');
+  pushUndo();
+  const tk = activeTake(), old = dance(), first = s.keys[0][1], last = s.keys[s.keys.length - 1][1];
+  const back = Math.abs(first - last) < 1 / S.clip.fps ? 0 : GLIDE, end = s.t1 + back;
+  const keys = s.keys.filter(k => k[0] <= s.t1);
+  for (let x = 0.01; x < back + 1e-9; x += 0.01) keys.push([s.t1 + x, last + (first - last) * (0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, x / back)))]);
+  setKeys(C.replaceRange(withoutOld(tk.keys, old, s.t0, end), s.t0, end, keys));
+  tk.dance = { a: s.t0, b: s.t1, back, kind: 'hand', times: old && old.kind === 'hand' ? old.times : 1 };
+  refreshDance(); showDance();
+  toast(`${secs(s.t1 - s.t0)} recorded. Grab the slider again to redo it.`, 3500);
+}
+// The other moves on the timeline, minus the dance that is being replaced. Without a song nothing else is worth keeping.
+function withoutOld(keys, old, t0, t1) {
+  if (!S.song) return [];
+  return old && old.a < t1 && old.b + old.back > t0 ? C.eraseRange(keys, old.a, old.b + old.back) : keys;
+}
 function finishRecording(t) {
   disengage(t);
+  if (rec.grab) return saveGrab();
   if (!rec.segs.length) return;
   pushUndo();
   let keys = activeTake().keys;
-  for (const s of rec.segs) keys = C.replaceRange(keys, s.t0, s.t1, s.keys);
+  let a = Infinity, b = -Infinity;
+  for (const s of rec.segs) { keys = C.replaceRange(keys, s.t0, s.t1, s.keys); a = Math.min(a, s.t0); b = Math.max(b, s.t1); }
   rec.segs = [];
   setKeys(keys);
+  // fixing a part of the dance keeps it whole; moves somewhere else become the new dance
+  const tk = activeTake(), d = tk.dance;
+  if (d && a <= d.b + 0.05 && b >= d.a - 0.05) { if (a < d.a || b > d.b) tk.dance = { ...d, a: Math.min(a, d.a), b: Math.max(b, d.b), back: b > d.b ? 0 : d.back }; }
+  else if (b - a > 0.2) tk.dance = { a, b, back: 0, kind: 'hand', times: 1 };
+  refreshDance();
 }
 function recTick(t) {
   if (!(S.playing && rec.active)) { rec.prevT = t; return; }
@@ -333,8 +395,9 @@ function recTick(t) {
     finishRecording(A.lb);
     if (was && (settings.writeMode === 'latch' || touching())) engage(A.la);
   }
-  if (rec.cur && settings.writeMode === 'touch' && !touching()) disengage(t);
+  if (rec.cur && !rec.grab && settings.writeMode === 'touch' && !touching()) disengage(t);
   rec.prevT = t;
+  if (rec.grab && rec.grab.how === 'midi' && performance.now() - input.lastMidi > 700) grabEnd(t - 0.6 * A.speed); // a fader can't say "let go"
 }
 
 // ---------------------------------------------------------------- clip loading
@@ -522,6 +585,11 @@ function drawJog() {
   g.fillStyle = writing ? COL.rec : out ? COL.faint : COL.blue;
   roundRect(g, vx - hw / 2, 6 * d, hw, h - 12 * d, 4 * d); g.fill();
   g.fillStyle = 'rgba(255,255,255,.5)'; g.fillRect(vx - d / 2, 12 * d, d, h - 24 * d);
+  if (S.armed && !bounceOpen()) {
+    g.font = `${13 * d}px Segoe UI, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = COL.rec;
+    const msg = rec.grab && rec.cur ? `● ${secs(heardTime() - rec.cur.t0)}   let go to stop` : !S.playing ? '● Ready: starts when you move the slider, stops when you let go' : '';
+    if (msg) { const mw = g.measureText(msg).width + 20 * d; g.fillStyle = COL.badge; roundRect(g, w / 2 - mw / 2, 2 * d, mw, 20 * d, 5 * d); g.fill(); g.fillStyle = COL.rec; g.fillText(msg, w / 2, 4 * d); }
+  }
   // labels
   g.font = `${11 * d}px Segoe UI, sans-serif`; g.fillStyle = COL.dim; g.textBaseline = 'top';
   g.textAlign = 'left'; g.fillText(a.toFixed(2) + ' s', pad, 4 * d);
@@ -539,13 +607,18 @@ function jogFromEvent(e) {
   const cv = $('jogCanvas');
   cv.addEventListener('pointerdown', e => {
     if (!S.clip || e.button !== 0) return;
-    cv.setPointerCapture(e.pointerId); input.pointerDown = true;
+    cv.setPointerCapture(e.pointerId); input.pointerDown = true; input.x0 = e.clientX; input.ready = canGrab();
     jogFromEvent(e); // starts writing if recording
   });
-  cv.addEventListener('pointermove', e => { if (input.pointerDown) jogFromEvent(e); });
+  cv.addEventListener('pointermove', e => {
+    if (!input.pointerDown) return;
+    if (input.ready && Math.abs(e.clientX - input.x0) > 2) { input.ready = false; grabStart('mouse'); }
+    jogFromEvent(e);
+  });
   const up = e => {
     if (!input.pointerDown) return;
-    input.pointerDown = false;
+    input.pointerDown = false; input.ready = false;
+    if (rec.grab) return grabEnd();
     if (S.playing && rec.cur && settings.writeMode === 'touch') disengage(heardTime());
   };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
@@ -677,6 +750,15 @@ function drawTimeline(t) {
     g.fillRect(X(S.loop.a), 0, X(S.loop.b) - X(S.loop.a), 4 * d);
   }
 
+  // the dance: this, and nothing else, is what gets exported
+  const dn = rec.grab ? null : dance(); // while recording a new one, the old one steps aside
+  if (dn) {
+    const xa = X(dn.a), xb = X(dn.b);
+    g.fillStyle = 'rgba(61,240,216,.10)'; g.fillRect(xa, rH, xb - xa, h - rH);
+    g.fillStyle = '#3df0d8'; g.fillRect(xa, rH, xb - xa, 3 * d); g.fillRect(xa, rH, 2 * d, h - rH); g.fillRect(xb - 2 * d, rH, 2 * d, h - rH);
+    if (dn.kind === 'bounce') { g.fillStyle = 'rgba(61,240,216,.35)'; for (let i = 1; i < dn.times; i++) g.fillRect(xa + (xb - xa) * i / dn.times, rH, d, h - rH); }
+  }
+
   // beat grid
   const beat = 60 / S.bpm, bar = beat * S.beatsPerBar;
   const beatPx = beat * pps;
@@ -715,6 +797,12 @@ function drawTimeline(t) {
   } else {
     g.fillStyle = COL.faint; g.textAlign = 'center'; g.fillText('No song loaded', w / 2, rH + wH / 2);
   }
+  if (dn) {
+    const label = dn.kind === 'hand' && dn.times > 1 ? `Your video · ${secs(dn.b - dn.a)} × ${dn.times}` : `Your video · ${secs(danceLen(dn))}`; g.font = `600 ${12 * d}px Segoe UI, sans-serif`;
+    const lw = g.measureText(label).width + 12 * d, lx = clamp(X(dn.a) + 6 * d, 4 * d, Math.max(4 * d, w - lw - 4 * d));
+    if (X(dn.b) > 0 && X(dn.a) < w) { g.fillStyle = '#3df0d8'; roundRect(g, lx, rH + 8 * d, lw, 19 * d, 4 * d); g.fill(); g.fillStyle = '#10202a'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(label, lx + 6 * d, rH + 18 * d); }
+    g.font = `${10.5 * d}px Segoe UI, sans-serif`;
+  }
   g.fillStyle = COL.edge; g.fillRect(0, cTop, w, d);
 
   // curve lane
@@ -738,7 +826,8 @@ function drawTimeline(t) {
     const LK = lockSpan();
     if (LK) { g.fillStyle = 'rgba(5,9,13,.45)'; g.fillRect(0, Y(yr.b) - 2 * d, w, Y(LK.b) - Y(yr.b) + 2 * d); g.fillRect(0, Y(LK.a), w, Y(yr.a) - Y(LK.a) + 8 * d); }
     const curve = getCurve();
-    if (curve) {
+    if (rec.grab && !S.song) { /* only the new moves, drawn below */ }
+    else if (curve) {
       g.strokeStyle = COL.blue; g.lineWidth = 1.6 * d; g.beginPath();
       let first = true;
       for (let x = 0; x <= w; x += d) {
@@ -755,7 +844,7 @@ function drawTimeline(t) {
       g.stroke();
     } else {
       g.fillStyle = COL.dim; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('No moves yet: arm ● and press Play, then drag the slider. Or try ⇄ Auto-bounce.', w / 2, cTop + cH / 2);
+      g.fillText('No moves yet: press ● and wiggle the big slider. Or try ⇄ Auto-bounce.', w / 2, cTop + cH / 2);
     }
     // what is being recorded right now
     const segs = rec.segs.concat(rec.cur ? [rec.cur] : []);
@@ -1057,12 +1146,38 @@ function refreshTakes() {
   const sel = $('takeSel'); sel.innerHTML = '';
   S.takes.forEach((tk, i) => { const o = document.createElement('option'); o.value = i; o.textContent = tk.name + (tk.keys.length ? '' : '  (empty)'); sel.appendChild(o); });
   sel.value = S.active;
+  refreshDance();
 }
-$('takeSel').addEventListener('change', e => { finishIfRecording(); S.active = +e.target.value; setDirty(); syncJogToCurve(); e.target.blur(); });
+// the bar above the timeline: what the video will be
+function refreshDance() {
+  const d = dance();
+  $('danceBar').classList.toggle('empty', !d);
+  $('danceInfo').textContent = rec.grab ? 'Recording… let go of the slider to stop.' : !d ? 'Your video: nothing yet. Press ● and wiggle the big slider, or use ⇄ Auto-bounce.'
+    : d.kind === 'bounce' ? `Your video: ${d.times === 1 ? '1 time' : d.times + ' times'} = ${secs(danceLen(d))}` : `Your video: ${secs(danceLen(d))}`;
+  $('danceTimes').classList.toggle('hidden', !d || d.kind !== 'hand');
+  $('danceN').textContent = d ? d.times : 1;
+  $('bDanceExport').textContent = d ? `Export ${secs(danceLen(d))}…` : 'Export…';
+}
+function setDanceTimes(n) {
+  const d = dance(); if (!d) return;
+  pushUndo(); activeTake().dance = { ...d, times: clamp(n, 1, 99) }; setDirty(); refreshDance();
+}
+$('danceLess').onclick = e => { e.target.blur(); setDanceTimes(dance().times - 1); };
+$('danceMore').onclick = e => { e.target.blur(); setDanceTimes(dance().times + 1); };
+$('bWatch').onclick = e => { e.target.blur(); watchDance(); };
+$('bDanceExport').onclick = e => { e.target.blur(); openExport(); };
+// zoom the timeline so the dance is easy to see
+function showDance() {
+  const d = dance(); if (!d) return;
+  const w = $('tlCanvas').clientWidth || 1000, vis = w / S.view.pps, len = d.b + d.back - d.a;
+  if (d.a >= S.view.t0 && d.b + d.back <= S.view.t0 + vis && len > vis * 0.25) return;
+  S.view.pps = w / (len * 1.12); S.view.t0 = Math.max(0, d.a - len * 0.04);
+}
+$('takeSel').addEventListener('change', e => { finishIfRecording(); S.active = +e.target.value; refreshDance(); setDirty(); syncJogToCurve(); e.target.blur(); });
 function finishIfRecording() { if (S.playing) stop(); }
 function nextTakeName() { let n = S.takes.length + 1; while (S.takes.some(t => t.name === 'Take ' + n)) n++; return 'Take ' + n; }
 $('bTakeNew').onclick = () => { finishIfRecording(); pushUndo(); S.takes.push({ name: nextTakeName(), keys: [] }); S.active = S.takes.length - 1; refreshTakes(); setDirty(); };
-$('bTakeDup').onclick = () => { finishIfRecording(); pushUndo(); const tk = activeTake(); S.takes.push({ name: tk.name + ' copy', keys: tk.keys }); S.active = S.takes.length - 1; refreshTakes(); setDirty(); };
+$('bTakeDup').onclick = () => { finishIfRecording(); pushUndo(); const tk = activeTake(); S.takes.push({ ...copyTake(tk), name: tk.name + ' copy' }); S.active = S.takes.length - 1; refreshTakes(); setDirty(); };
 $('bTakeDel').onclick = async () => {
   finishIfRecording();
   if (activeTake().keys.length) {
@@ -1188,6 +1303,7 @@ function onMidi(ev) {
       S.jogTarget = applyReach(lim(a + value * (b - a)));
     }
     input.lastMidi = performance.now();
+    if (canGrab()) grabStart('midi');
     onJogInput();
     return;
   }
@@ -1209,42 +1325,35 @@ $('bMidiClose').onclick = () => { midi.learning = null; hide('dlgMidi'); };
 segInit('bnEvery', String(settings.bounce.every), v => { settings.bounce.every = +v; saveSettings(); });
 segInit('bnShape', settings.bounce.shape, v => { settings.bounce.shape = v; saveSettings(); });
 segInit('bnStart', settings.bounce.start, v => { settings.bounce.start = v; saveSettings(); });
-const setBnWhere = segInit('bnWhere', settings.bounce.where, v => { settings.bounce.where = v; saveSettings(); });
 const bounceOpen = () => !$('dlgBounce').classList.contains('hidden');
 let bounceBase = null; // the take as it was before the bounce panel opened
-function bounceWhere() {
-  const where = settings.bounce.where;
-  if (where === 'loop') return (S.loop.b > S.loop.a) ? { t0: S.loop.a, t1: S.loop.b } : null;
-  const t0 = where === 'fromPlayhead' ? bounceBase.playhead : 0;
-  // Without a song there is no natural end (the timeline grows with the moves), so the panel asks for a length.
-  return S.song ? { t0, t1: songDur() } : { t0, t1: t0 + settings.bounce.len, toEnd: true };
-}
+// The bounce starts at the playhead (on the nearest beat when there is a song) and is exactly as long as its rounds.
 function applyBouncePreview() {
   if (!bounceOpen() || !S.clip) return;
   const Apos = lim(clamp(parseFloat($('bnA').value) || 0, 0, S.clip.dur)), Bpos = lim(clamp(parseFloat($('bnB').value) || 0, 0, S.clip.dur));
-  const w = bounceWhere();
-  $('bnLenRow').classList.toggle('hidden', !w || !w.toEnd); $('bnLenLabel').classList.toggle('hidden', !w || !w.toEnd);
-  if (!w) { setKeys(bounceBase.keys); return toast('Make a loop region first (drag on the ruler), or pick another "Apply to"'); }
-  const o = { t0: w.t0, t1: w.t1, bpm: S.bpm, offset: S.beatOffset, beats: settings.bounce.every, A: Apos, B: Bpos, shape: settings.bounce.shape, startWith: settings.bounce.start };
-  const lo = Math.min(Apos, Bpos), hi = Math.max(Apos, Bpos);
-  const useStops = $('bnStops').checked && S.stops.some(v => v > lo + 1e-6 && v < hi - 1e-6);
-  if (useStops) {
-    const count = Math.ceil((w.t1 - w.t0) / (60 / S.bpm * settings.bounce.every)) + 4;
-    const seq = C.stopSequence({ A: Apos, B: Bpos, stops: S.stops, back: S.stopsBack, random: S.stopOrder === 'random', seed: S.bounceSeed, count, startWith: settings.bounce.start });
-    o.points = j => seq[Math.min(j, seq.length - 1)];
-  }
-  const dr = settings.bounce.drift;
+  const lo = Math.min(Apos, Bpos), hi = Math.max(Apos, Bpos), bn = settings.bounce, beat = 60 / S.bpm, step = beat * bn.every;
+  const inner = $('bnStops').checked ? S.stops.filter(v => v > lo + 1e-6 && v < hi - 1e-6) : [];
+  const { seq, perRound } = C.rounds({ lo, hi, stops: inner, random: S.stopOrder === 'random', back: S.stopsBack, seed: S.bounceSeed, times: bn.times, startHigh: (bn.start === 'B') !== (Apos > Bpos) });
+  let points = seq;
+  const dr = bn.drift;
   S.spill = bounceBase.spill;
   if (dr.on) {
-    const inner = useStops ? S.stops.filter(v => v > lo + 1e-6 && v < hi - 1e-6) : [];
-    // first pass = up and back once for every stop and for Out
-    o.drift = { max: dr.max, seed: dr.seed, fps: S.clip.fps, dur: S.clip.dur, marks: [lo, hi, ...inner], exact: 2 * (inner.length + 1) };
+    points = C.drift(j => seq[j], seq.length, { max: dr.max, seed: dr.seed, fps: S.clip.fps, dur: S.clip.dur, marks: [lo, hi, ...inner], exact: perRound });
+    points[points.length - 1] = seq[seq.length - 1]; // ends exactly where it started, so it can go round again
     const sp = C.driftSpread(dr.max), old = S.spill || { a: 0, b: 0 };
     S.spill = { a: Math.max(old.a, sp.before / S.clip.fps), b: Math.max(old.b, sp.after / S.clip.fps) };
   }
-  const keys = C.bounce(o);
-  const old = w.toEnd ? bounceBase.keys.filter(k => k[0] <= w.t1) : bounceBase.keys; // "to the end": nothing is left after it
-  setKeys(keys.length ? C.replaceRange(old, w.t0, w.t1, keys) : bounceBase.keys);
+  let t0 = 0;
+  if (S.song) { t0 = S.beatOffset + Math.round((bounceBase.playhead - S.beatOffset) / beat) * beat; while (t0 < -1e-9) t0 += beat; t0 = Math.max(0, t0); }
+  const t1 = t0 + step * (seq.length - 1);
+  const keys = C.bounce({ t0, t1: t1 - 1e-6, bpm: S.bpm, offset: t0, beats: bn.every, shape: bn.shape, points: j => points[Math.min(j, points.length - 1)] });
+  keys.push([t1, points[points.length - 1]]);
+  setKeys(C.replaceRange(withoutOld(bounceBase.keys, bounceBase.dance, t0, t1), t0, t1, keys));
+  activeTake().dance = { a: t0, b: t1, back: 0, kind: 'bounce', times: bn.times };
+  $('bnTimesN').textContent = bn.times;
+  $('bnTimesInfo').textContent = `${bn.times === 1 ? '1 time' : bn.times + ' times'} = ${secs(t1 - t0)}`;
+  $('bBnExport').textContent = `Export ${secs(t1 - t0)}…`;
+  refreshDance(); showDance();
 }
 function openBounce() {
   if (!S.clip) return toast('Load a video clip first');
@@ -1253,9 +1362,9 @@ function openBounce() {
   const a = S.inOut.in != null ? S.inOut.in : S.range.a;
   const b = S.inOut.out != null ? S.inOut.out : S.range.b;
   $('bnA').value = a.toFixed(3); $('bnB').value = b.toFixed(3);
-  if (settings.bounce.where === 'loop' && !(S.loop.b > S.loop.a)) { settings.bounce.where = 'fromPlayhead'; setBnWhere('fromPlayhead'); }
   pushUndo();
-  bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead, spill: S.spill };
+  bounceBase = { keys: activeTake().keys, take: S.active, playhead: S.playhead, spill: S.spill, dance: activeTake().dance || null };
+  S.armed = false; updateTransportUI();
   $('bnStopsRow').classList.toggle('hidden', !S.stops.length);
   $('bnStopsLabel').classList.toggle('hidden', !S.stops.length);
   $('bnStops').checked = S.stops.length > 0;
@@ -1266,7 +1375,7 @@ function closeBounce(keep) {
   if (!bounceOpen()) return;
   if (S.playing) stop();
   if (!keep) {
-    if (S.active === bounceBase.take) setKeys(bounceBase.keys);
+    if (S.active === bounceBase.take) { setKeys(bounceBase.keys); activeTake().dance = bounceBase.dance; refreshDance(); }
     S.spill = bounceBase.spill;
     S.undo.pop();
   } else toast('Kept. Record over any part to change it; Ctrl+Z undoes the bounce.');
@@ -1276,16 +1385,13 @@ function closeBounce(keep) {
 }
 function previewBounce() {
   if (S.playing) return stop();
-  const w = bounceWhere(); if (!w) return;
-  if (!S.loop.on || settings.bounce.where !== 'loop') S.playhead = w.t0;
-  S.armed = false; updateTransportUI();
-  play();
+  watchDance();
 }
 $('bBounce').onclick = e => { e.target.blur(); openBounce(); };
 $('bnAcur').onclick = e => { e.target.blur(); $('bnA').value = S.display.toFixed(3); applyBouncePreview(); };
 $('bnBcur').onclick = e => { e.target.blur(); $('bnB').value = S.display.toFixed(3); applyBouncePreview(); };
 ['bnA', 'bnB'].forEach(id => $(id).addEventListener('input', applyBouncePreview));
-['bnEvery', 'bnShape', 'bnStart', 'bnWhere'].forEach(id => $(id).addEventListener('click', () => setTimeout(applyBouncePreview, 0)));
+['bnEvery', 'bnShape', 'bnStart'].forEach(id => $(id).addEventListener('click', () => setTimeout(applyBouncePreview, 0)));
 $('bnStops').onchange = () => applyBouncePreview();
 segInit('bnOrderSel', S.stopOrder, v => { S.stopOrder = v; afterStopsChange(); });
 $('bnBack').onchange = e => { S.stopsBack = e.target.checked; e.target.blur(); afterStopsChange(); };
@@ -1300,8 +1406,10 @@ const driftChanged = () => { saveSettings(); refreshDrift(); applyBouncePreview(
 $('bnDrift').onchange = e => { settings.bounce.drift.on = e.target.checked; e.target.blur(); driftChanged(); };
 $('bnDriftMax').oninput = e => { settings.bounce.drift.max = +e.target.value; driftChanged(); };
 $('bnDriftMax').onchange = e => e.target.blur();
-$('bnLen').value = settings.bounce.len;
-$('bnLen').onchange = e => { settings.bounce.len = clamp(Math.round(+e.target.value) || 60, 1, 3600); e.target.value = settings.bounce.len; e.target.blur(); saveSettings(); applyBouncePreview(); };
+function setBounceTimes(n) { settings.bounce.times = clamp(n, 1, 99); saveSettings(); applyBouncePreview(); }
+$('bnLess').onclick = e => { e.target.blur(); setBounceTimes(settings.bounce.times - 1); };
+$('bnMore').onclick = e => { e.target.blur(); setBounceTimes(settings.bounce.times + 1); };
+$('bBnExport').onclick = e => { e.target.blur(); closeBounce(true); openExport(); };
 $('bnDriftDice').onclick = e => { e.target.blur(); settings.bounce.drift.seed = 1 + Math.floor(Math.random() * 1e9); driftChanged(); };
 refreshDrift();
 $('bBnPlay').onclick = e => { e.target.blur(); previewBounce(); };
@@ -1321,23 +1429,25 @@ const FRAME_HINTS = {
   flow3: 'Same as 2× with even more in-between frames (like a 3× slow-mo clip). Slowest to render; can warp on fast or messy motion.'
 };
 function exportPlan() {
-  const fr = S.clip.info.fpsRational;
-  let t0 = 0, t1 = songDur();
-  const keys = activeTake().keys;
-  if (settings.export.range === 'loop' && S.loop.b > S.loop.a) { t0 = S.loop.a; t1 = S.loop.b; }
-  else if (settings.export.range === 'moves' && keys.length) {
+  const fr = S.clip.info.fpsRational, fd = fr.den / fr.num, keys = activeTake().keys, d = dance();
+  let t0 = 0, t1 = songDur(), len = 0, at = i => t0 + i * fd;
+  if (settings.export.range === 'dance' && d) {
+    t0 = d.a; len = danceLen(d); t1 = t0 + len;
+    const period = d.b - d.a + d.back;
+    if (d.kind === 'hand' && d.times > 1) at = i => t0 + (i * fd) % period;
+  } else if (settings.export.range === 'loop' && S.loop.b > S.loop.a) { t0 = S.loop.a; t1 = S.loop.b; }
+  else if (keys.length) {
     // from the first move to the end of the last one (plus its smoothing glide)
-    const fd = fr.den / fr.num;
     t0 = Math.max(0, Math.floor(keys[0][0] / fd) * fd);
     t1 = Math.min(songDur(), keys[keys.length - 1][0] + S.smoothingMs / 2000 + fd);
     if (t1 - t0 < fd) t1 = t0 + fd;
   }
-  const n = Math.max(1, Math.floor((t1 - t0) * fr.num / fr.den + 1e-6));
+  const n = Math.max(1, len ? Math.round(len / fd) : Math.floor((t1 - t0) / fd + 1e-6));
   const curve = getCurve();
   const times = new Array(n);
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < n; i++) {
-    const v = limPlay(curve ? C.sample(curve, t0 + i * fr.den / fr.num) : S.jogTarget);
+    const v = limPlay(curve ? C.sample(curve, at(i)) : S.jogTarget);
     times[i] = v; if (v < mn) mn = v; if (v > mx) mx = v;
   }
   const k = settings.export.frames === 'flow3' ? 3 : settings.export.frames === 'flow2' ? 2 : 1;
@@ -1347,28 +1457,28 @@ function exportPlan() {
 function exportSummary() {
   $('exFramesHint').textContent = FRAME_HINTS[settings.export.frames];
   const hasLoop = S.loop.b > S.loop.a, hasKeys = activeTake().keys.length > 0;
-  $('exRange').querySelector('[data-v=loop]').disabled = !hasLoop;
-  $('exRange').querySelector('[data-v=moves]').disabled = !hasKeys;
-  $('exRange').querySelector('[data-v=song]').textContent = S.song ? 'Whole song' : `Whole timeline (${fmtTime(songDur(), 0)})`;
-  if ((settings.export.range === 'loop' && !hasLoop) || (settings.export.range === 'moves' && !hasKeys)) {
-    settings.export.range = hasKeys ? 'moves' : 'song'; setExRange(settings.export.range);
-  }
-  $('exRangeHint').textContent = hasLoop ? '' : 'No loop yet: drag on the ruler above the timeline, press L, or use ⟲ Loop = slider length.';
+  const d = dance(), btn = v => $('exRange').querySelector(`[data-v=${v}]`);
+  btn('dance').disabled = !d; btn('dance').textContent = d ? `Your video (${secs(danceLen(d))})` : 'Your video';
+  btn('loop').classList.toggle('hidden', !hasLoop); btn('moves').disabled = !hasKeys;
+  if ((settings.export.range === 'dance' && !d) || (settings.export.range === 'loop' && !hasLoop) || !btn(settings.export.range)) { settings.export.range = d ? 'dance' : 'moves'; setExRange(settings.export.range); }
+  $('exRangeHint').textContent = settings.export.range === 'dance' ? 'Exactly what is marked on the timeline.' : settings.export.range === 'moves' ? 'From the first move on the timeline to the last one.' : 'The loop marked on the ruler.';
   const p = exportPlan();
   const fps = S.clip.fps;
   $('exSummary').innerHTML =
     `<b>1920 × 1080</b> · <b>${+fps.toFixed(3)} fps</b> (same as the clip) · <b>${fmtTime(p.t1 - p.t0, 2)}</b> long (${p.n} frames)<br>` +
-    `Starts at song time <b>${fmtTime(p.t0, 3)}</b>` + (p.t0 > 0 ? ' (place it there in Premiere)' : ' (lines up with the start of the song)') + '<br>' +
+    (S.song ? `Starts at song time <b>${fmtTime(p.t0, 3)}</b>` + (p.t0 > 0 ? ' (place it there in Premiere)' : ' (lines up with the start of the song)') + '<br>' : '') +
     `Temporary disk space while rendering: about ${p.cacheGB < 0.1 ? '0.1' : p.cacheGB.toFixed(1)} GB` +
-    (!S.song && p.t1 - p.t0 > 180 ? '<br><span class="warn">That is a long video. For a shorter one, open Auto-bounce and set its Length, or export a Loop region.</span>' : '') +
+    (!S.song && p.t1 - p.t0 > 180 ? '<br><span class="warn">That is a long video. Check that it is really the part you want.</span>' : '') +
     (p.hasMoves ? '' : '<br><span class="warn">This take has no moves yet, so the video will be a still frame.</span>');
 }
 function openExport() {
   if (!S.clip) return toast('Load a video clip first');
   if (S.playing) stop();
+  if (bounceOpen()) closeBounce(true);
+  if (!activeTake().keys.length) return toast('Nothing to export yet. Press ● and wiggle the slider, or use ⇄ Auto-bounce.');
   $('exAudio').checked = settings.export.audio;
   $('exAudio').disabled = !S.song;
-  if (!S.song && settings.export.range === 'song' && activeTake().keys.length) { settings.export.range = 'moves'; setExRange('moves'); }
+  settings.export.range = dance() ? 'dance' : 'moves'; setExRange(settings.export.range); // always starts on what you just made
   exportSummary();
   show('dlgExport');
 }
@@ -1377,7 +1487,7 @@ $('bExCancel').onclick = () => hide('dlgExport');
 $('bExGo').onclick = async () => {
   const p = exportPlan();
   const ext = settings.export.fmt === 'prores' ? 'mov' : 'mp4';
-  const from = p.t0 > 0 ? `_from_${Math.floor(p.t0 / 60)}m${(p.t0 % 60).toFixed(2).replace('.', '-')}s` : '';
+  const from = S.song && p.t0 > 0 ? `_from_${Math.floor(p.t0 / 60)}m${(p.t0 % 60).toFixed(2).replace('.', '-')}s` : '';
   const take = activeTake().name.replace(/[^\p{L}\p{N} _-]/gu, '').trim().replace(/\s+/g, '-');
   const def = dirOf(S.clip.path) + sep(S.clip.path) + `${stem(S.clip.path)}_NiceMoves_${take}${from}.${ext}`;
   const out = await nm.saveDialog(ext, def);
@@ -1414,7 +1524,7 @@ function projectData() {
     bpm: S.bpm, beatOffset: S.beatOffset, beatsPerBar: S.beatsPerBar,
     smoothingMs: S.smoothingMs, range: S.range, loop: S.loop, mirror: S.mirror, inOut: S.inOut, lock: S.lock, stops: S.stops, stopOrder: S.stopOrder, stopsBack: S.stopsBack, bounceSeed: S.bounceSeed, spill: S.spill,
     active: S.active,
-    takes: S.takes.map(t => ({ name: t.name, keys: t.keys.map(k => [r4(k[0]), r4(k[1])]) }))
+    takes: S.takes.map(t => ({ name: t.name, keys: t.keys.map(k => [r4(k[0]), r4(k[1])]), dance: t.dance || null }))
   };
 }
 async function saveProject(as = false) {
@@ -1454,7 +1564,7 @@ async function openProject(p) {
   let d;
   try { d = JSON.parse(await nm.readText(p)); if (d.app !== 'NiceMoves') throw new Error('Not a NiceMoves project.'); }
   catch (e) { return nm.ask({ type: 'error', message: 'Could not open this project.', detail: String(e.message || e), buttons: ['OK'] }); }
-  S.takes = (d.takes && d.takes.length ? d.takes : [{ name: 'Take 1', keys: [] }]).map(t => ({ name: t.name, keys: t.keys || [] }));
+  S.takes = (d.takes && d.takes.length ? d.takes : [{ name: 'Take 1', keys: [] }]).map(t => ({ name: t.name, keys: t.keys || [], dance: t.dance && t.dance.b > t.dance.a ? t.dance : null }));
   S.active = clamp(d.active || 0, 0, S.takes.length - 1);
   S.bpm = d.bpm || 128; S.beatOffset = d.beatOffset || 0; S.beatsPerBar = d.beatsPerBar || 4;
   S.smoothingMs = d.smoothingMs ?? 60; S.loop = d.loop || { on: false, a: 0, b: 0 }; S.mirror = !!d.mirror; S.inOut = d.inOut || { in: null, out: null }; S.lock = !!d.lock; S.stops = Array.isArray(d.stops) ? d.stops.slice(0, 3) : []; S.stopOrder = d.stopOrder === 'random' ? 'random' : 'seq'; S.stopsBack = !!d.stopsBack; S.bounceSeed = d.bounceSeed || 1; S.spill = d.spill || null; resetReach(); S.yView = null;
@@ -1517,6 +1627,7 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); bounceOpen() ? previewBounce() : togglePlay(); }
   else if (k === 'r') toggleArm();
   else if (k === 'l') toggleLoop();
+  else if (k === 'w') watchDance();
   else if (k === 't') tap();
   else if (k === 'b') openBounce();
   else if (k === 'i') markIn();

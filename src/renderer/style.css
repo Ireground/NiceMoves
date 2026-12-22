@@ -133,3 +133,15 @@ body.big #bBig { background: rgba(242,193,78,.18); }
 .stopOpts { display: inline-flex; align-items: center; gap: 6px; }
 .stopOpts .seg button { padding: 2px 8px; }
 .rangeBtns { flex-wrap: wrap; row-gap: 4px; }
+
+/* what the video will be */
+.danceBar { display: flex; align-items: center; gap: 12px; margin: 0 10px 6px; padding: 5px 8px 5px 12px; border: 1px solid #3df0d8; border-radius: 8px; background: rgba(61,240,216,.07); min-height: 40px; box-sizing: border-box; }
+.danceBar #danceInfo { color: #3df0d8; font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+.danceBar .row { margin: 0; }
+.danceBar.empty { border-color: var(--edge); background: none; }
+.danceBar.empty #danceInfo { color: var(--dim); font-weight: 400; }
+.danceBar.empty button { display: none; }
+.step { width: 32px; font-size: 16px; padding: 2px 0; }
+.bigN { min-width: 26px; text-align: center; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#bnTimesInfo { color: #3df0d8; font-weight: 600; margin-left: 6px; white-space: nowrap; }
+.form > label.hot { color: var(--text, #e9eef3); }

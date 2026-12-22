@@ -108,7 +108,7 @@
 <section class="transport">
   <button id="bHome" title="Go to start (Home)">⏮</button>
   <button id="bPlay" class="play" title="Play / Stop (Space)">▶</button>
-  <button id="bRec" class="rec" title="Arm recording (R)">●</button>
+  <button id="bRec" class="rec" title="Record your own moves (R): then just move the big slider to start, and let go to stop">●</button>
   <button id="bLoop" title="Loop the selected region (L). Drag on the ruler to choose it.">⟲ Loop</button>
   <span id="timeDisp" class="time">0:00.000</span>
   <span id="barDisp" class="dim barDisp"></span>
@@ -133,6 +133,14 @@
   <button id="bBig" class="accent2" title="Big curve editor (F)">⤢ Big editor</button>
 </section>
 
+<section id="danceBar" class="danceBar">
+  <span id="danceInfo"></span>
+  <span id="danceTimes" class="row"><span class="dim">Play it</span><button id="danceLess" class="step" title="One time less">−</button><span id="danceN" class="bigN">1</span><button id="danceMore" class="step" title="One time more">+</button><span class="dim">times</span></span>
+  <span class="grow"></span>
+  <button id="bWatch" title="Watch exactly what will be in the video, over and over (W)">▶ Watch it</button>
+  <button id="bDanceExport" class="accent" title="Export exactly this (Ctrl+E)">Export…</button>
+</section>
+
 <section class="timeline">
   <canvas id="tlCanvas"></canvas>
 </section>
@@ -151,8 +159,8 @@
   <div class="card">
     <h2>Export video</h2>
     <div class="form">
-      <label>Part of the song</label>
-      <div><div class="seg" id="exRange"><button data-v="song">Whole song</button><button data-v="moves">Only the moves</button><button data-v="loop">Loop region</button></div><div class="hint" id="exRangeHint"></div></div>
+      <label>What</label>
+      <div><div class="seg" id="exRange"><button data-v="dance">Your video</button><button data-v="moves">All moves on the timeline</button><button data-v="loop">Loop region</button></div><div class="hint" id="exRangeHint"></div></div>
       <label>Frames</label>
       <div>
         <div class="seg" id="exFrames">
@@ -181,6 +189,8 @@
     <h2>Auto-bounce</h2>
     <div class="hint">Moves the clip forward and back on the beat, like your chop-and-reverse edits. Changes show up live: press <b>Space</b> to play it while this is open, and drag the slider or press I / O to pick positions.</div>
     <div class="form">
+      <label class="hot">How many times</label>
+      <div class="row"><button id="bnLess" class="step" title="One time less">−</button><span id="bnTimesN" class="bigN">4</span><button id="bnMore" class="step" title="One time more">+</button><span id="bnTimesInfo"></span><span class="hint">One time = In, each stop, Out, and back to In.</span></div>
       <label>In (A)</label>
       <div class="row"><input type="number" id="bnA" step="0.001"> <span class="dim">s</span> <button id="bnAcur">Use current frame</button></div>
       <label>Out (B)</label>
@@ -203,16 +213,13 @@
         <span class="dim">3</span><input type="range" id="bnDriftMax" class="gold" min="3" max="20" step="1" aria-label="Drift in frames"><span class="dim">20</span>
         <span id="bnDriftVal"></span><button id="bnDriftDice" title="Same amount, new random misses">🎲 Reshuffle</button></div>
         <div class="hint" id="bnDriftHint" style="margin-top:4px"></div></div>
-      <label>Apply to</label>
-      <div class="seg" id="bnWhere"><button data-v="loop">Loop region</button><button data-v="fromPlayhead">Playhead → end</button><button data-v="song">Whole song</button></div>
-      <label id="bnLenLabel">Length</label>
-      <div class="row" id="bnLenRow"><input type="number" id="bnLen" min="1" max="3600" step="1"> <span class="dim">s</span> <span class="hint">No song is loaded, so choose how long the dance lasts.</span></div>
     </div>
     <div class="row right">
-      <button id="bBnPlay" title="Play the bounced part (Space)">▶ Preview</button>
+      <button id="bBnPlay" title="Play the bounced part (Space)">▶ Watch it</button>
       <span class="grow"></span>
       <button id="bBnCancel">Cancel</button>
-      <button id="bBnGo" class="accent">Keep it</button>
+      <button id="bBnGo">Keep it</button>
+      <button id="bBnExport" class="accent">Export…</button>
     </div>
   </div>
 </div>
@@ -252,9 +259,10 @@
       <div>
         <h3>How it works</h3>
         <ol>
-          <li>Load a <b>clip</b> and a <b>song</b> (drop them on the window).</li>
+          <li>Load a <b>clip</b> (and a <b>song</b> if you want one).</li>
           <li>Pick how much of the clip the slider covers (<i>Slider covers</i>), or drag the box on the clip strip.</li>
-          <li>Arm <b>●</b> and press <b>Play</b>. The song plays normally; drag the big slider to the beat. Stop when done.</li>
+          <li>Press <b>●</b>, then wiggle the big slider. Recording starts when you move and stops when you let go. That is your video: watch it, repeat it, export it.</li>
+          <li>To perform along with a whole song, press <b>●</b> and then <b>Play</b>. Stop when done.</li>
           <li>Nothing is screen-recorded: your moves are saved as a curve, so you can change <b>Smoothing</b> afterwards.</li>
           <li>Fix a part: put the playhead (or a loop) there, record again. Only the part you touch is replaced.</li>
           <li><b>Export video…</b> renders a full 1920×1080 video at the clip's frame rate from your original file.</li>
@@ -266,7 +274,8 @@
         <h3>Shortcuts</h3>
         <table class="keys">
           <tr><td>Space</td><td>Play / Stop</td></tr>
-          <tr><td>R</td><td>Arm recording</td></tr>
+          <tr><td>R</td><td>Record your own moves</td></tr>
+          <tr><td>W</td><td>Watch your video</td></tr>
           <tr><td>L</td><td>Loop on / off</td></tr>
           <tr><td>Home</td><td>Go to start (or loop start)</td></tr>
           <tr><td>← / →</td><td>One frame back / forward</td></tr>

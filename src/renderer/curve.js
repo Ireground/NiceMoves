@@ -147,37 +147,31 @@
     return out;
   }
 
-  // The positions a dance with stops visits: low, high, low, high...
-  // highs: the stops then Out, in order or shuffled; lows: In (or the stops on the way back too).
-  function stopSequence(o) {
-    const lo = Math.min(o.A, o.B), hi = Math.max(o.A, o.B);
-    const stops = (o.stops || []).filter(v => v > lo + 1e-6 && v < hi - 1e-6).sort((a, b) => a - b);
-    const highs = stops.concat([hi]);
-    const lows = o.back ? stops.slice().reverse().concat([lo]) : [lo];
-    const r = rng(o.seed || 1);
-    const pick = (list, i, ok) => {
-      const valid = list.filter(ok);
-      if (!valid.length) return null;
-      if (o.random) return valid[Math.floor(r() * valid.length)];
-      for (let n = 0; n < list.length; n++) { const v = list[(i + n) % list.length]; if (ok(v)) return v; }
-      return null;
-    };
-    const seq = [lo];
-    let hi_i = 0, lo_i = 0;
-    while (seq.length < o.count) {
-      const cur = seq[seq.length - 1];
-      const up = pick(highs, hi_i++, v => v > cur + 1e-6);
-      seq.push(up == null ? hi : up);
-      if (seq.length >= o.count) break;
-      const top = seq[seq.length - 1];
-      const down = pick(lows, lo_i++, v => v < top - 1e-6);
-      seq.push(down == null ? lo : down);
+  // A dance made of whole rounds. One round = In, then every stop and Out in turn (going back to In, or to a stop,
+  // in between), and back to In. So rounds join up without a jump. Returns { seq, perRound }.
+  // o = { lo, hi, stops, random, back, seed, times, startHigh }
+  function rounds(o) {
+    const r = rng(o.seed || 1), stops = o.stops.slice().sort((a, b) => a - b);
+    const seq = [o.startHigh ? o.hi : o.lo], perRound = 2 * (stops.length + 1);
+    let lowI = 0;
+    for (let n = 0; n < o.times; n++) {
+      const highs = stops.slice();
+      if (o.random) for (let i = highs.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [highs[i], highs[j]] = [highs[j], highs[i]]; }
+      if (o.startHigh || !o.random) highs.push(o.hi); else highs.splice(Math.floor(r() * (highs.length + 1)), 0, o.hi);
+      for (let i = 0; i < highs.length; i++) {
+        const next = o.startHigh ? highs[i] : highs[i + 1], prev = o.startHigh ? seq[seq.length - 1] : highs[i];
+        let low = o.lo;
+        if (o.back && next != null) {
+          const ok = stops.slice().reverse().concat([o.lo]).filter(v => v < Math.min(prev, next) - 1e-6);
+          if (ok.length) low = o.random ? ok[Math.floor(r() * ok.length)] : ok[lowI++ % ok.length];
+        }
+        if (o.startHigh) seq.push(low, highs[i]); else seq.push(highs[i], low);
+      }
     }
-    if (o.startWith === 'B') seq.shift();
-    return seq;
+    return { seq, perRound };
   }
 
-  const api = { RATE, findIdx, holdAt, replaceRange, eraseRange, smooth, sample, bounce, stopSequence, drift, driftSpread, rng };
+  const api = { RATE, findIdx, holdAt, replaceRange, eraseRange, smooth, sample, bounce, drift, driftSpread, rounds, rng };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Curve = api;
 })(typeof self !== 'undefined' ? self : this);
