@@ -631,7 +631,11 @@ document.querySelectorAll('.rangeBtns button[data-r]').forEach(b => b.addEventLi
     const t = tOf(e), tol = pxToT(7);
     if (drag && drag.mode === 'mark') {
       const v = snapFrame(t);
-      if (drag.hit.stop != null) S.stops[drag.hit.stop] = v; else S.inOut[drag.hit.which] = v;
+      if (drag.hit.stop != null) S.stops[drag.hit.stop] = v;
+      else {
+        S.inOut[drag.hit.which] = v;
+        if (bounceOpen()) $(drag.hit.which === 'in' ? 'bnA' : 'bnB').value = v.toFixed(3); // the open Auto-bounce follows
+      }
       S.jogTarget = S.liveVal = v;
       afterStopsChange(); return;
     }
